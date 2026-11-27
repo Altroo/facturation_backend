@@ -1,4 +1,5 @@
 import io
+import json
 import shutil
 from datetime import date
 from unittest.mock import patch
@@ -9,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 from reportlab.pdfgen import canvas
 
-from logistique.models import LogisticsOriginalDocument
+from logistique.models import LogisticsOrder, LogisticsOriginalDocument
 from logistique.supplier_proforma import parse_supplier_proforma
 from logistique.tests.helpers import authenticated, purchase_post, validated_dossier
 
@@ -211,8 +212,13 @@ def test_transit_keeps_all_original_documents_and_the_old_attachment(purchase_co
         "statut": "Transit",
         "documents_originaux_files": originals(),
     }
-    rejected = ctx.api.post(endpoint, {**data, "etape": "expedition"}, format="multipart")
+    rejected = ctx.api.post(endpoint, {**data, "etape": "production"}, format="multipart")
     assert rejected.status_code == 400
+    needs_approval = ctx.api.post(
+        endpoint, {**data, "etape": "expedition", "documents_originaux_files": originals()},
+        format="multipart",
+    )
+    assert needs_approval.status_code == 403
     assert not order.documents_originaux.exists()
     result = ctx.api.post(endpoint, {**data, "documents_originaux_files": originals()}, format="multipart")
     assert result.status_code == 200, result.data
@@ -252,6 +258,66 @@ def test_transit_proposal_stages_each_original_then_appends_on_approval(purchase
     assert approved.status_code == 200, approved.data
     assert order.documents_originaux.count() == 2
     assert order.documents_originaux_file.name.endswith("/ancien.pdf")
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_expedition_correction_appends_all_originals_to_the_right_step(
+    purchase_context, historical,
+):
+    ctx = purchase_context
+    if historical:
+        order = LogisticsOrder.objects.create(
+            company=ctx.company, numero_commande="HIST-EXPEDITION",
+            workflow_version=1, responsable=ctx.responsible, statut="Transit",
+            statut_commande_lancement="Terminée", statut_paiement="Validé",
+            documents_originaux_file=SimpleUploadedFile(
+                "ancien.pdf", b"%PDF-1.4", content_type="application/pdf",
+            ),
+        )
+    else:
+        order = transit_dossier(ctx)
+
+    order.documents_originaux.create(
+        file=SimpleUploadedFile("transit.pdf", b"%PDF-1.4", content_type="application/pdf"),
+    )
+    response = ctx.api.post(
+        reverse("logistique:logistique-purchase", args=[order.pk]),
+        {
+            "action": "demander_modification",
+            "etape": "expedition",
+            "remarque": "Ajouter les documents d’expédition.",
+            "modifications": json.dumps({"action": "historical" if historical else "progression"}),
+            "documents_originaux_files": originals(),
+        },
+        format="multipart",
+    )
+    assert response.status_code == 200, response.data
+    assert order.documents_originaux.count() == 1
+    item = order.change_requests.get()
+    proposed = response.data["change_requests"][0]["changes"]
+    assert [(change["label"], change["after"]) for change in proposed] == [
+        ("Document original 1", "packing-list.pdf"),
+        ("Document original 2", "certificat.pdf"),
+    ]
+    assert len({change["file_url"] for change in proposed}) == 2
+
+    approved = purchase_post(
+        ctx, order, "approuver_modification", client=authenticated(ctx.responsible),
+        demande_id=item.pk,
+    )
+    assert approved.status_code == 200, approved.data
+    assert approved.data["change_requests"][0]["statut"] == "applied"
+    assert approved.data["statut"] == "Transit"
+    documents = [d for d in approved.data["documents"] if d["etape"] == "expedition"]
+    assert [(document["libelle"], document["nom"]) for document in documents] == [
+        ("Document original 1", "ancien.pdf"),
+        ("Document original 2", "packing-list.pdf"),
+        ("Document original 3", "certificat.pdf"),
+    ]
+    assert len({document["url"] for document in documents}) == 3
+    assert [d["nom"] for d in approved.data["documents"] if d["etape"] == "transit"] == [
+        "transit.pdf",
+    ]
 
 
 @pytest.mark.parametrize("label", ["N° de proforma:PF-123", "Pro Forma #PF-123"])

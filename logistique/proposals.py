@@ -12,7 +12,11 @@ from django.utils.datastructures import MultiValueDict
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
-from .documents import ORIGINAL_DOCUMENT_FILES, ORIGINAL_DOCUMENT_LABEL
+from .documents import (
+    ORIGINAL_DOCUMENT_FILES,
+    original_document_label,
+    validate_original_document_step,
+)
 from .history import BUSINESS_FIELDS, business_snapshot
 from .models import LogisticsChangeRequestFile
 from .purchase import action_step
@@ -131,12 +135,8 @@ def prepare_proposal(order, item, request, apply_action):
         )
     data["etape"] = item.etape
     originals = request.FILES.getlist(ORIGINAL_DOCUMENT_FILES)
-    if originals and (
-        not order.is_supplier_purchase or item.etape != "transit" or data["action"] != "progression"
-    ):
-        raise ValidationError(
-            {ORIGINAL_DOCUMENT_FILES: "Joignez ces documents à l’étape Transit et douane."}
-        )
+    if originals:
+        validate_original_document_step(order, data["action"], item.etape)
     selected = (
         item.etape
         if data["action"] == "historical" and not order.is_supplier_purchase
@@ -210,7 +210,7 @@ def prepare_proposal(order, item, request, apply_action):
             item.changes.extend(
                 {
                     "field": f"{ORIGINAL_DOCUMENT_FILES}_{index}",
-                    "label": ORIGINAL_DOCUMENT_LABEL,
+                    "label": original_document_label(index + 1),
                     "before": "",
                     "after": file.name,
                 }
@@ -258,7 +258,7 @@ def prepare_proposal(order, item, request, apply_action):
 
 def apply_proposal(order, item, request, apply_action):
     data = dict(item.proposed_data)
-    documents = list(item.files.all())
+    documents = list(item.files.order_by("pk"))
     current_data = {**data, **{document.field: None for document in documents}}
     if "proforma_fournisseur_file" in item.original_data:
         current_data.setdefault("proforma_fournisseur_file", None)

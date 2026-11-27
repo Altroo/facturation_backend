@@ -928,9 +928,14 @@ class LogisticsOrder(models.Model):
 
 
 class LogisticsOriginalDocument(models.Model):
+    class Etape(models.TextChoices):
+        EXPEDITION = "expedition", _("Expédition et documents")
+        TRANSIT = "transit", _("Transit et douane")
+
     commande = models.ForeignKey(
         LogisticsOrder, on_delete=models.CASCADE, related_name="documents_originaux"
     )
+    etape = models.CharField(max_length=10, choices=Etape, default=Etape.TRANSIT)
     file = models.FileField(upload_to=get_logistique_document_path, max_length=1000)
 
     class Meta:

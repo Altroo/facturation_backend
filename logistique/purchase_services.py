@@ -19,7 +19,11 @@ from stock.services import activate_incoming, validate_receipt
 
 from .compatibility import can_adopt_supplier_workflow, json_snapshot
 from .corrections import consume_approval
-from .documents import ORIGINAL_DOCUMENT_FILES, ORIGINAL_DOCUMENT_LABEL
+from .documents import (
+    ORIGINAL_DOCUMENT_FILES,
+    ORIGINAL_DOCUMENT_LABEL,
+    validate_original_document_step,
+)
 from .historical_services import apply_historical_correction
 from .history import business_snapshot, record_business_changes
 from .models import (
@@ -104,25 +108,48 @@ def create_purchase_dossier(company_id, user, data):
     return [order]
 
 
+def _append_original_documents(order, files, *, step, user, rollback_uploads):
+    for file in files:
+        document = LogisticsOriginalDocument(commande=order, etape=step)
+        document.file.save(file.name, file, save=False)
+        rollback_uploads.callback(document.file.delete, save=False)
+        document.save()
+        order.add_event(
+            user=user,
+            action=ORIGINAL_DOCUMENT_LABEL,
+            new_value=document.file.name.rsplit("/", 1)[-1],
+        )
+    getattr(order, "_prefetched_objects_cache", {}).pop("documents_originaux", None)
+
+
 def apply_purchase_action(order, request, approval, *, rollback_uploads):
     """Apply the same validated business operation for direct saves and accepted proposals."""
     pk = order.pk
+    action = request.data.get("action")
+    originals = request.FILES.getlist(ORIGINAL_DOCUMENT_FILES)
+    original_step = None
+    if originals:
+        original_step = (
+            action_step(order, request.data)
+            if order.is_supplier_purchase
+            else getattr(approval, "etape", None)
+        )
+        validate_original_document_step(order, action, original_step)
+        for file in originals:
+            validate_logistics_document(file)
     if not order.is_supplier_purchase:
-        return apply_historical_correction(order, request, approval)
+        order = apply_historical_correction(order, request, approval)
+        if originals:
+            _append_original_documents(
+                order, originals, step=original_step, user=request.user,
+                rollback_uploads=rollback_uploads,
+            )
+        return order
     if (
         order.statut == "Clôture"
         and request.data.get("action") != "relancer_notification"
     ):
         raise ValidationError({"dossier": "Ce dossier est clôturé."})
-    action = request.data.get("action")
-    originals = request.FILES.getlist(ORIGINAL_DOCUMENT_FILES)
-    if originals:
-        if action != "progression" or action_step(order, request.data) != "transit":
-            raise ValidationError(
-                {ORIGINAL_DOCUMENT_FILES: "Joignez ces documents à l’étape Transit et douane."}
-            )
-        for file in originals:
-            validate_logistics_document(file)
     if set(request.data) == {"action"} and action in {
         "dossier",
         "titre",
@@ -342,15 +369,10 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
         if not approval:
             order.statut = target
         order.save()
-        for file in originals:
-            document = LogisticsOriginalDocument(commande=order)
-            document.file.save(file.name, file, save=False)
-            rollback_uploads.callback(document.file.delete, save=False)
-            document.save()
-            order.add_event(
-                user=request.user,
-                action=ORIGINAL_DOCUMENT_LABEL,
-                new_value=document.file.name.rsplit("/", 1)[-1],
+        if originals:
+            _append_original_documents(
+                order, originals, step=original_step, user=request.user,
+                rollback_uploads=rollback_uploads,
             )
         if remark:
             note = LogisticsProcessNote.objects.create(

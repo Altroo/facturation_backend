@@ -3,6 +3,7 @@
 from rest_framework.exceptions import ValidationError
 
 from .corrections import authorize_step, consume_approval
+from .documents import ORIGINAL_DOCUMENT_FILES
 from .historical import EDIT_FIELDS, historical_steps
 from .selectors import get_order
 from .serializers import LogisticsOrderUpdateSerializer
@@ -56,6 +57,8 @@ def apply_historical_correction(order, request, approval):
         "etape",
         "correction_id",
     }
+    if approval.etape == "expedition":
+        allowed.add(ORIGINAL_DOCUMENT_FILES)
     if set(request.data) - allowed:
         raise ValidationError(
             {"etape": "Modifiez uniquement les champs de l’étape sélectionnée."}

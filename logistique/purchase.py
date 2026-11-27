@@ -385,6 +385,7 @@ def workflow_summary(order):
 PROGRESS_FIELDS = {
     "production": {"date_expedition_prevue", "confirmer_production"},
     "expedition": {
+        ORIGINAL_DOCUMENT_FILES,
         "date_expedition_reelle",
         "transport",
         "documents_originaux_requis",
@@ -449,6 +450,9 @@ def action_step(order, data):
         "statut",
         "justificatifs_file",
     }
+    if not step and supplied == {ORIGINAL_DOCUMENT_FILES}:
+        # Older clients sent original documents without a stage for transit.
+        step = "expedition" if data.get("statut") == "Expédition" else "transit"
     if not step:
         step = next(
             (

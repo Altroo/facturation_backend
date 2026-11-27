@@ -2,6 +2,10 @@
 
 from pathlib import Path
 
+from rest_framework.exceptions import ValidationError
+
+from .models import LogisticsOriginalDocument
+
 ORIGINAL_DOCUMENT_FILES = "documents_originaux_files"
 ORIGINAL_DOCUMENT_LABEL = "Documents originaux"
 
@@ -14,9 +18,29 @@ FIELDS = {
 }
 
 
+def original_document_label(number):
+    return f"Document original {number}"
+
+
+def validate_original_document_step(order, action, step):
+    if order.is_supplier_purchase:
+        allowed = action == "progression" and step in LogisticsOriginalDocument.Etape.values
+    else:
+        allowed = action == "historical" and step == LogisticsOriginalDocument.Etape.EXPEDITION
+    if not allowed:
+        raise ValidationError(
+            {
+                ORIGINAL_DOCUMENT_FILES: (
+                    "Joignez ces documents à l’étape Expédition ou Transit et douane."
+                )
+            }
+        )
+
+
 def dossier_documents(order, request=None):
     documents = []
     seen = set()
+    original_counts = {}
 
     def add(field, name, step, label):
         if not name or (field, name) in seen:
@@ -24,15 +48,18 @@ def dossier_documents(order, request=None):
         seen.add((field, name))
         storage = order._meta.get_field("titre_importation_file").storage
         url = storage.url(name)
-        documents.append(
-            {
-                "champ": field,
-                "etape": step,
-                "etape_label": label,
-                "nom": Path(name).name,
-                "url": request.build_absolute_uri(url) if request else url,
-            }
-        )
+        document = {
+            "champ": field,
+            "etape": step,
+            "etape_label": label,
+            "nom": Path(name).name,
+            "url": request.build_absolute_uri(url) if request else url,
+        }
+        if field in {"documents_originaux_file", ORIGINAL_DOCUMENT_FILES}:
+            number = original_counts.get(step, 0) + 1
+            original_counts[step] = number
+            document["libelle"] = original_document_label(number)
+        documents.append(document)
 
     if order.statut == "Clôture":
         for row in order.history.order_by("history_date", "history_id").values(
@@ -65,8 +92,8 @@ def dossier_documents(order, request=None):
         add(
             ORIGINAL_DOCUMENT_FILES,
             document.file.name,
-            "transit",
-            "Transit et douane",
+            document.etape,
+            document.get_etape_display(),
         )
     for item in order.echeances_paiement.all():
         step, label = (
