@@ -927,6 +927,16 @@ class LogisticsOrder(models.Model):
         return self
 
 
+class LogisticsOriginalDocument(models.Model):
+    commande = models.ForeignKey(
+        LogisticsOrder, on_delete=models.CASCADE, related_name="documents_originaux"
+    )
+    file = models.FileField(upload_to=get_logistique_document_path, max_length=1000)
+
+    class Meta:
+        ordering = ("pk",)
+
+
 class LogisticsPaymentInstallment(models.Model):
     commande = models.ForeignKey(
         LogisticsOrder,

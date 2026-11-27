@@ -4,6 +4,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from rest_framework.exceptions import ValidationError
 
+from .documents import ORIGINAL_DOCUMENT_FILES
 from .historical import historical_steps
 from .models import LogisticsPaymentInstallment
 
@@ -391,6 +392,7 @@ PROGRESS_FIELDS = {
         "documents_originaux_file",
     },
     "transit": {
+        ORIGINAL_DOCUMENT_FILES,
         "autres_frais_virement_actif",
         "autres_frais_virement",
         "description_frais_virement",

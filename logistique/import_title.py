@@ -322,15 +322,15 @@ def _ocr(paths, directory, deadline):
     return text
 
 
-def _pdf_text(data, directory, deadline):
+def _pdf_text(data, directory, deadline, *, parse_text, max_pages):
     source = directory / "document.pdf"
     source.write_bytes(data)
     info = _run(["pdfinfo", str(source)], deadline).stdout.decode(
         "utf-8", errors="replace"
     )
     pages = re.search(r"^Pages:\s*(\d+)\s*$", info, flags=re.MULTILINE)
-    if not pages or not 1 <= int(pages[1]) <= MAX_PAGES:
-        raise _ExtractionError("Le document doit contenir entre 1 et 5 pages.")
+    if not pages or not 1 <= int(pages[1]) <= max_pages:
+        raise _ExtractionError(f"Le document doit contenir entre 1 et {max_pages} pages.")
     output = directory / "document.txt"
     try:
         _run(
@@ -349,7 +349,7 @@ def _pdf_text(data, directory, deadline):
         text = _read_text(output)
     except _ExtractionError:
         text = ""
-    if text.strip() and parse_import_title_text(text)["fields"]:
+    if (text.strip() and parse_text(text)["fields"]) or int(pages[1]) > MAX_PAGES:
         return text
     _run(
         [
@@ -412,6 +412,11 @@ def extract_import_title(file):
     Uploads are limited to 10 MB, PDFs to five pages, and local commands to a
     shared deadline. The upload is rewound even if extraction fails.
     """
+    return extract_document_fields(file, parse_text=parse_import_title_text)
+
+
+def extract_document_fields(file, *, parse_text, max_pages=MAX_PAGES):
+    """Read a document locally. OCR remains limited to five pages."""
     try:
         suffix = Path(str(getattr(file, "name", ""))).suffix.lower()
         if suffix not in {".pdf", ".png", ".jpg", ".jpeg"}:
@@ -429,14 +434,14 @@ def extract_import_title(file):
         if suffix == ".pdf" and not data.startswith(b"%PDF-"):
             raise _ExtractionError("Le contenu du fichier n'est pas un PDF valide.")
         deadline = time.monotonic() + EXTRACTION_TIMEOUT
-        with tempfile.TemporaryDirectory(prefix="logistics-import-title-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="logistics-document-") as temporary:
             directory = Path(temporary)
             text = (
-                _pdf_text(data, directory, deadline)
+                _pdf_text(data, directory, deadline, parse_text=parse_text, max_pages=max_pages)
                 if suffix == ".pdf"
                 else _image_text(data, suffix, directory, deadline)
             )
-        return parse_import_title_text(text)
+        return parse_text(text)
     except _ExtractionError as exc:
         message = str(exc)
     except (OSError, ValueError, ImportError, SyntaxError, Warning):

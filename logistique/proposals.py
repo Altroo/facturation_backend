@@ -8,9 +8,11 @@ from types import SimpleNamespace
 from django.core.files import File
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
+from django.utils.datastructures import MultiValueDict
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
+from .documents import ORIGINAL_DOCUMENT_FILES, ORIGINAL_DOCUMENT_LABEL
 from .history import BUSINESS_FIELDS, business_snapshot
 from .models import LogisticsChangeRequestFile
 from .purchase import action_step
@@ -128,6 +130,13 @@ def prepare_proposal(order, item, request, apply_action):
             }
         )
     data["etape"] = item.etape
+    originals = request.FILES.getlist(ORIGINAL_DOCUMENT_FILES)
+    if originals and (
+        not order.is_supplier_purchase or item.etape != "transit" or data["action"] != "progression"
+    ):
+        raise ValidationError(
+            {ORIGINAL_DOCUMENT_FILES: "Joignez ces documents à l’étape Transit et douane."}
+        )
     selected = (
         item.etape
         if data["action"] == "historical" and not order.is_supplier_purchase
@@ -137,14 +146,18 @@ def prepare_proposal(order, item, request, apply_action):
         raise ValidationError(
             {"etape": "La proposition doit concerner uniquement l’étape sélectionnée."}
         )
-    files = dict(request.FILES.items())
+    files = {
+        field: file for field, file in request.FILES.items() if field != ORIGINAL_DOCUMENT_FILES
+    }
     if set(files) - FILE_FIELDS:
         raise ValidationError(
             {"fichiers": "Ce document ne peut pas être joint à cette correction."}
         )
-    for uploaded in files.values():
+    for uploaded in [*files.values(), *originals]:
         validate_logistics_document(uploaded)
     initial_data = {**data, **{field: None for field in files}}
+    if data["action"] == "proforma":
+        initial_data.setdefault("proforma_fournisseur_file", None)
     item.original_data = state_for(order, initial_data)
     before = display_values(order, data)
     original_paths = {field: getattr(order, field).name for field in files}
@@ -156,7 +169,7 @@ def prepare_proposal(order, item, request, apply_action):
     preview = SimpleNamespace(
         user=request.user,
         data={**data, **preview_files},
-        FILES=preview_files,
+        FILES=MultiValueDict({field: [file] for field, file in preview_files.items()}),
         method="POST",
     )
     preview_order = order
@@ -194,6 +207,15 @@ def prepare_proposal(order, item, request, apply_action):
                 for field, new_value in after.items()
                 if before.get(field) != new_value or field in files
             ]
+            item.changes.extend(
+                {
+                    "field": f"{ORIGINAL_DOCUMENT_FILES}_{index}",
+                    "label": ORIGINAL_DOCUMENT_LABEL,
+                    "before": "",
+                    "after": file.name,
+                }
+                for index, file in enumerate(originals)
+            )
             if not item.changes:
                 raise ValidationError(
                     {
@@ -216,7 +238,11 @@ def prepare_proposal(order, item, request, apply_action):
     item.save(update_fields=["proposed_data", "original_data", "changes"])
     stored = []
     try:
-        for field, uploaded in files.items():
+        staged_files = {
+            **files,
+            **{f"{ORIGINAL_DOCUMENT_FILES}_{index}": file for index, file in enumerate(originals)},
+        }
+        for field, uploaded in staged_files.items():
             document = LogisticsChangeRequestFile.objects.create(
                 request=item,
                 field=field,
@@ -234,6 +260,8 @@ def apply_proposal(order, item, request, apply_action):
     data = dict(item.proposed_data)
     documents = list(item.files.all())
     current_data = {**data, **{document.field: None for document in documents}}
+    if "proforma_fournisseur_file" in item.original_data:
+        current_data.setdefault("proforma_fournisseur_file", None)
     if state_for(order, current_data) != item.original_data:
         raise ValidationError(
             {
@@ -241,11 +269,15 @@ def apply_proposal(order, item, request, apply_action):
             }
         )
     with ExitStack() as stack:
-        files = {}
+        files = MultiValueDict()
         for document in documents:
             opened = stack.enter_context(document.file.open("rb"))
-            files[document.field] = File(opened.file, name=document.original_name)
+            uploaded = File(opened.file, name=document.original_name)
+            if document.field.startswith(f"{ORIGINAL_DOCUMENT_FILES}_"):
+                files.appendlist(ORIGINAL_DOCUMENT_FILES, uploaded)
+            else:
+                files.setlist(document.field, [uploaded])
         proposal = SimpleNamespace(
-            user=request.user, data={**data, **files}, FILES=files, method="POST"
+            user=request.user, data={**data, **files.dict()}, FILES=files, method="POST"
         )
         apply_action(order, proposal, item)

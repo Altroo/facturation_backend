@@ -33,6 +33,7 @@ def get_order(pk, *, for_update=False):
                 "lignes__article",
                 "lignes__expected_emplacement",
                 "events",
+                "documents_originaux",
                 "change_requests__demandeur",
                 "change_requests__files",
                 "process_notes",

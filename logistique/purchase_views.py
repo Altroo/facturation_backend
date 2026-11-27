@@ -1,3 +1,6 @@
+from contextlib import ExitStack
+from functools import partial
+
 from django.db import transaction
 from rest_framework import permissions
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -20,14 +23,22 @@ from .serializers import (
     validate_logistics_document,
 )
 from .services import ensure_order_active
+from .supplier_proforma import extract_supplier_proforma
 
 
 class PurchaseWorkflowView(CompanyAccessMixin, APIView):
     permission_classes = (permissions.IsAuthenticated,)
     parser_classes = (JSONParser, MultiPartParser, FormParser)
 
-    @transaction.atomic
     def post(self, request, pk):
+        with ExitStack() as rollback_uploads:
+            with transaction.atomic():
+                response = self._apply(request, pk, rollback_uploads)
+            rollback_uploads.pop_all()
+        return response
+
+    def _apply(self, request, pk, rollback_uploads):
+        apply_action = partial(apply_purchase_action, rollback_uploads=rollback_uploads)
         order = get_order(pk, for_update=True)
         self._check_company_access(request, order.company_id)
         deciding = request.data.get("action") in {
@@ -47,7 +58,7 @@ class PurchaseWorkflowView(CompanyAccessMixin, APIView):
             "approuver_modification",
             "refuser_modification",
         }:
-            handle_change_request(order, request, apply_action=apply_purchase_action)
+            handle_change_request(order, request, apply_action=apply_action)
             order = get_order(pk)
             return Response(
                 LogisticsOrderDetailSerializer(order, context={"request": request}).data
@@ -80,7 +91,7 @@ class PurchaseWorkflowView(CompanyAccessMixin, APIView):
             )
         step = action_step(order, request.data)
         approval = authorize_step(order, request, step) if step else None
-        order = apply_purchase_action(order, request, approval)
+        order = apply_action(order, request, approval)
         return Response(
             LogisticsOrderDetailSerializer(order, context={"request": request}).data
         )
@@ -89,16 +100,40 @@ class PurchaseWorkflowView(CompanyAccessMixin, APIView):
 class ImportTitleExtractView(CompanyAccessMixin, APIView):
     permission_classes = (permissions.IsAuthenticated,)
     parser_classes = (MultiPartParser, FormParser)
+    permission_message = "Vous n’avez pas les droits pour lire ce titre d’importation."
 
     def post(self, request, pk):
         order = get_order(pk)
         self._check_company_access(request, order.company_id)
         if not can_manage_logistics(request.user, order.company_id):
-            raise PermissionDenied(
-                "Vous n’avez pas les droits pour lire ce titre d’importation."
-            )
+            raise PermissionDenied(self.permission_message)
         file = request.FILES.get("file")
-        if not file:
-            raise ValidationError({"file": "Joignez le titre d’importation."})
-        validate_logistics_document(file)
-        return Response(extract_import_title(file))
+        if file:
+            validate_logistics_document(file)
+            return Response(self.read_document(file))
+        return Response(self.read_attachment(order))
+
+    def read_attachment(self, order):
+        raise ValidationError({"file": "Joignez le titre d’importation."})
+
+    def read_document(self, file):
+        return extract_import_title(file)
+
+
+class SupplierProformaExtractView(ImportTitleExtractView):
+    permission_message = "Vous n’avez pas les droits pour lire cette proforma fournisseur."
+
+    def read_document(self, file):
+        return extract_supplier_proforma(file)
+
+    def read_attachment(self, order):
+        attachment = order.proforma_fournisseur_file
+        if not attachment:
+            raise ValidationError({"file": "Joignez la proforma fournisseur."})
+        try:
+            with attachment.open("rb") as file:
+                return self.read_document(file)
+        except OSError as exc:
+            raise ValidationError(
+                {"file": "La pièce jointe ne peut pas être ouverte."}
+            ) from exc

@@ -2,6 +2,9 @@
 
 from pathlib import Path
 
+ORIGINAL_DOCUMENT_FILES = "documents_originaux_files"
+ORIGINAL_DOCUMENT_LABEL = "Documents originaux"
+
 FIELDS = {
     "proforma_fournisseur_file": ("proforma", "Proforma fournisseur"),
     "titre_importation_file": ("titre", "Titre d’importation"),
@@ -23,6 +26,7 @@ def dossier_documents(order, request=None):
         url = storage.url(name)
         documents.append(
             {
+                "champ": field,
                 "etape": step,
                 "etape_label": label,
                 "nom": Path(name).name,
@@ -57,6 +61,13 @@ def dossier_documents(order, request=None):
             elif first_status == "Expédition":
                 step, label = "expedition", "Expédition et documents"
         add(field, name, step, label)
+    for document in order.documents_originaux.all():
+        add(
+            ORIGINAL_DOCUMENT_FILES,
+            document.file.name,
+            "transit",
+            "Transit et douane",
+        )
     for item in order.echeances_paiement.all():
         step, label = (
             ("paiement", "Avance et comptabilité")

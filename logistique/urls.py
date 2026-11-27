@@ -27,6 +27,7 @@ from .views import (
 from .purchase_views import (
     PurchaseWorkflowView,
     ImportTitleExtractView,
+    SupplierProformaExtractView,
 )
 
 from .supplier_views import BulkDeleteLogisticsSupplierView, LogisticsSupplierListView, LogisticsSupplierDetailView
@@ -41,6 +42,11 @@ urlpatterns = [
         "<int:pk>/extract_import_title/",
         ImportTitleExtractView.as_view(),
         name="logistique-extract-title",
+    ),
+    path(
+        "<int:pk>/extract_supplier_proforma/",
+        SupplierProformaExtractView.as_view(),
+        name="logistique-extract-proforma",
     ),
     path("", LogisticsOrderListCreateView.as_view(), name="logistique-list-create"),
     path(

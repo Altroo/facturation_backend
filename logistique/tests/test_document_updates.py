@@ -1,0 +1,221 @@
+import io
+import shutil
+from datetime import date
+from unittest.mock import patch
+
+import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.urls import reverse
+from django.utils import timezone
+from reportlab.pdfgen import canvas
+
+from logistique.models import LogisticsOriginalDocument
+from logistique.supplier_proforma import parse_supplier_proforma
+from logistique.tests.helpers import authenticated, purchase_post, validated_dossier
+
+pytestmark = pytest.mark.django_db
+
+SUPPLIER_HEADER = """Codice Cliente         Agente / Sales          Tipo Documento / Document Type
+Data / Date
+PRE INVOICE
+N. 026001 27/11/2026
+Spedizione A / Ship To                         Porto / Carriage (Incoterms 2020)
+Client                                         EXW EX WORKS
+Moneta / Currency
+EUR
+"""
+SUPPLIER_TOTAL = "TOTALE FATTURA / TOTAL AMOUNT                100,01"
+
+
+def pdf(name="revised.pdf"):
+    stream = io.BytesIO()
+    document = canvas.Canvas(stream)
+    for page in range(6):
+        start = document.beginText(20, 780)
+        start.setFont("Courier", 7)
+        for line in SUPPLIER_HEADER.splitlines():
+            start.textLine(line)
+        if page == 4:
+            start.textLine(SUPPLIER_TOTAL)
+        document.drawText(start)
+        document.showPage()
+    document.save()
+    return SimpleUploadedFile(name, stream.getvalue(), content_type="application/pdf")
+
+
+@pytest.mark.skipif(not shutil.which("pdftotext") or not shutil.which("pdfinfo"), reason="Poppler unavailable")
+@pytest.mark.parametrize("attachment_replaced", [False, True])
+def test_read_six_page_revised_proforma_and_apply_it_through_approval(purchase_context, attachment_replaced):
+    ctx = purchase_context
+    order = validated_dossier(ctx)
+    order.date_proforma_fournisseur = date(2026, 11, 20)
+    old_number, old_date = order.numero_proforma_fournisseur, order.date_proforma_fournisseur
+    order.proforma_fournisseur_file = pdf()
+    order.save(update_fields=["proforma_fournisseur_file", "date_proforma_fournisseur"])
+    installment = order.echeances_paiement.first()
+    installment.demandee_le = timezone.now()
+    installment.save(update_fields=["demandee_le"])
+    endpoint = reverse("logistique:logistique-extract-proforma", args=[order.pk])
+    assert authenticated(ctx.reader).post(endpoint, {}, format="multipart").status_code == 403
+    result = ctx.api.post(endpoint, {"file": pdf()}, format="multipart")
+    reread = ctx.api.post(endpoint, {}, format="multipart")
+    assert result.status_code == reread.status_code == 200, (result.data, reread.data)
+    assert reread.data == result.data
+    assert result.data["fields"] == {
+        "numero_proforma_fournisseur": "026001",
+        "date_proforma_fournisseur": "2026-11-27",
+        "montant_proforma_fournisseur": "100.01",
+        "devise_proforma_fournisseur": "EUR",
+        "incoterm": "EXW",
+    }
+
+    # Active accounting tasks take priority over the current logistics step.
+    proposal = purchase_post(
+        ctx, order, "demander_modification", etape="proforma",
+        remarque="Référence et date du document révisé.",
+        modifications={
+            "action": "proforma", "decision": "validate",
+            "condition_achat": order.condition_achat,
+            **result.data["fields"],
+        },
+    )
+    assert proposal.status_code == 200, proposal.data
+    order.refresh_from_db()
+    assert (order.numero_proforma_fournisseur, order.date_proforma_fournisseur) == (old_number, old_date)
+    if attachment_replaced:
+        order.proforma_fournisseur_file = pdf("newer.pdf")
+        order.save(update_fields=["proforma_fournisseur_file"])
+    decision = purchase_post(
+        ctx, order, "approuver_modification", client=authenticated(ctx.responsible),
+        demande_id=order.change_requests.get().pk,
+    )
+    if attachment_replaced:
+        assert decision.status_code == 400, decision.data
+        order.refresh_from_db()
+        assert order.numero_proforma_fournisseur == old_number
+        assert order.change_requests.get().statut == "pending"
+        return
+    assert decision.status_code == 200, decision.data
+    assert decision.data["numero_proforma_fournisseur"] == "026001"
+    assert str(decision.data["date_proforma_fournisseur"]) == "2026-11-27"
+    installment.refresh_from_db()
+    assert installment.demandee_le
+    assert order.echeances_paiement.count() == 2
+
+
+def test_disagreeing_totals_are_left_for_manual_review():
+    result = parse_supplier_proforma(
+        SUPPLIER_HEADER + SUPPLIER_TOTAL + "\nMontant total : 201,99 EUR"
+    )
+    assert "montant_proforma_fournisseur" not in result["fields"]
+    assert result["fields"]["numero_proforma_fournisseur"] == "026001"
+    assert result["warnings"]
+
+
+def transit_dossier(ctx, *, complete=False):
+    order = validated_dossier(ctx, condition="documentary100")
+    order.statut = "Transit"
+    order.production_confirmee_le = timezone.now()
+    order.date_expedition_prevue = timezone.localdate()
+    order.date_expedition_reelle = timezone.localdate()
+    order.documents_originaux_file = SimpleUploadedFile(
+        "ancien.pdf", b"%PDF-1.4", content_type="application/pdf"
+    )
+    if complete:
+        order.date_arrivee_maroc = timezone.localdate()
+        order.documents_remis_banque_le = timezone.localdate()
+    order.save()
+    return order
+
+
+def originals():
+    return [
+        SimpleUploadedFile(name, b"%PDF-1.4", content_type="application/pdf")
+        for name in ("packing-list.pdf", "certificat.pdf")
+    ]
+
+
+def test_transit_keeps_all_original_documents_and_the_old_attachment(purchase_context):
+    ctx = purchase_context
+    order = transit_dossier(ctx)
+    endpoint = reverse("logistique:logistique-purchase", args=[order.pk])
+    data = {
+        "action": "progression",
+        "etape": "transit",
+        "statut": "Transit",
+        "documents_originaux_files": originals(),
+    }
+    rejected = ctx.api.post(endpoint, {**data, "etape": "expedition"}, format="multipart")
+    assert rejected.status_code == 400
+    assert not order.documents_originaux.exists()
+    result = ctx.api.post(endpoint, {**data, "documents_originaux_files": originals()}, format="multipart")
+    assert result.status_code == 200, result.data
+    assert [item["nom"] for item in result.data["documents"] if item["etape"] == "transit"] == [
+        "packing-list.pdf", "certificat.pdf",
+    ]
+    assert order.documents_originaux.count() == 2
+    order.refresh_from_db()
+    assert order.documents_originaux_file.name.endswith("/ancien.pdf")
+
+
+def test_transit_proposal_stages_each_original_then_appends_on_approval(purchase_context):
+    ctx = purchase_context
+    order = transit_dossier(ctx, complete=True)
+    response = ctx.api.post(
+        reverse("logistique:logistique-purchase", args=[order.pk]),
+        {
+            "action": "demander_modification",
+            "etape": "transit",
+            "remarque": "Joindre les documents du transporteur.",
+            "modifications": '{"action": "progression", "statut": "Transit"}',
+            "documents_originaux_files": originals(),
+        },
+        format="multipart",
+    )
+    assert response.status_code == 200, response.data
+    assert not order.documents_originaux.exists()
+    item = order.change_requests.get()
+    assert item.files.count() == 2
+    changes = response.data["change_requests"][0]["changes"]
+    assert {change["after"] for change in changes if "file_url" in change} == {
+        "packing-list.pdf", "certificat.pdf",
+    }
+    approved = purchase_post(
+        ctx, order, "approuver_modification", client=authenticated(ctx.responsible), demande_id=item.pk
+    )
+    assert approved.status_code == 200, approved.data
+    assert order.documents_originaux.count() == 2
+    assert order.documents_originaux_file.name.endswith("/ancien.pdf")
+
+
+@pytest.mark.parametrize("label", ["N° de proforma:PF-123", "Pro Forma #PF-123"])
+def test_reference_labels_without_spacing(label):
+    assert parse_supplier_proforma(label)["fields"]["numero_proforma_fournisseur"] == "PF-123"
+
+
+def test_original_document_upload_rolls_back_files_after_storage_failure(purchase_context, tmp_path):
+    ctx = purchase_context
+    order = transit_dossier(ctx)
+    storage = LogisticsOriginalDocument._meta.get_field("file").storage
+    original_save = storage.save
+    prior_files = {file for file in tmp_path.rglob("*") if file.is_file()}
+
+    def save_first_only(name, file, **kwargs):
+        if file.name == "certificat.pdf":
+            raise OSError("Storage unavailable")
+        return original_save(name, file, **kwargs)
+
+    with patch.object(storage, "save", side_effect=save_first_only):
+        with pytest.raises(OSError, match="Storage unavailable"):
+            ctx.api.post(
+                reverse("logistique:logistique-purchase", args=[order.pk]),
+                {
+                    "action": "progression",
+                    "etape": "transit",
+                    "statut": "Transit",
+                    "documents_originaux_files": originals(),
+                },
+                format="multipart",
+            )
+    assert not order.documents_originaux.exists()
+    assert {file for file in tmp_path.rglob("*") if file.is_file()} == prior_files

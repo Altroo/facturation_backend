@@ -19,11 +19,18 @@ from stock.services import activate_incoming, validate_receipt
 
 from .compatibility import can_adopt_supplier_workflow, json_snapshot
 from .corrections import consume_approval
+from .documents import ORIGINAL_DOCUMENT_FILES, ORIGINAL_DOCUMENT_LABEL
 from .historical_services import apply_historical_correction
 from .history import business_snapshot, record_business_changes
-from .models import LogisticsOrder, LogisticsOrderLine, LogisticsProcessNote
+from .models import (
+    LogisticsOrder,
+    LogisticsOrderLine,
+    LogisticsOriginalDocument,
+    LogisticsProcessNote,
+)
 from .purchase import (
     CONDITIONS,
+    action_step,
     create_purchase_schedule,
     payment_blocker,
     preparation_blocker,
@@ -36,7 +43,11 @@ from .purchase_serializers import (
     PurchaseProgressSerializer,
 )
 from .selectors import get_order
-from .serializers import LOGISTICS_IMPORT_TITLE_FIELDS, LogisticsOrderUpdateSerializer
+from .serializers import (
+    LOGISTICS_IMPORT_TITLE_FIELDS,
+    LogisticsOrderUpdateSerializer,
+    validate_logistics_document,
+)
 from .services import (
     assign_payment_task,
     clear_payment_installment_cache,
@@ -93,7 +104,7 @@ def create_purchase_dossier(company_id, user, data):
     return [order]
 
 
-def apply_purchase_action(order, request, approval):
+def apply_purchase_action(order, request, approval, *, rollback_uploads):
     """Apply the same validated business operation for direct saves and accepted proposals."""
     pk = order.pk
     if not order.is_supplier_purchase:
@@ -104,6 +115,14 @@ def apply_purchase_action(order, request, approval):
     ):
         raise ValidationError({"dossier": "Ce dossier est clôturé."})
     action = request.data.get("action")
+    originals = request.FILES.getlist(ORIGINAL_DOCUMENT_FILES)
+    if originals:
+        if action != "progression" or action_step(order, request.data) != "transit":
+            raise ValidationError(
+                {ORIGINAL_DOCUMENT_FILES: "Joignez ces documents à l’étape Transit et douane."}
+            )
+        for file in originals:
+            validate_logistics_document(file)
     if set(request.data) == {"action"} and action in {
         "dossier",
         "titre",
@@ -323,6 +342,16 @@ def apply_purchase_action(order, request, approval):
         if not approval:
             order.statut = target
         order.save()
+        for file in originals:
+            document = LogisticsOriginalDocument(commande=order)
+            document.file.save(file.name, file, save=False)
+            rollback_uploads.callback(document.file.delete, save=False)
+            document.save()
+            order.add_event(
+                user=request.user,
+                action=ORIGINAL_DOCUMENT_LABEL,
+                new_value=document.file.name.rsplit("/", 1)[-1],
+            )
         if remark:
             note = LogisticsProcessNote.objects.create(
                 commande=order,
@@ -348,8 +377,6 @@ def apply_purchase_action(order, request, approval):
     elif action == "reception":
         receipt_file = request.FILES.get("bon_reception_file")
         if receipt_file:
-            from .serializers import validate_logistics_document
-
             validate_logistics_document(receipt_file)
         validate_purchase_transition(order, "Expédition", enforce_sequence=False)
         data = {
