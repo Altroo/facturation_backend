@@ -58,7 +58,7 @@ def test_read_six_page_revised_proforma_and_apply_it_through_approval(purchase_c
     endpoint = reverse("logistique:logistique-extract-proforma", args=[order.pk])
     assert authenticated(ctx.reader).post(endpoint, {}, format="multipart").status_code == 403
     result = ctx.api.post(endpoint, {"file": pdf()}, format="multipart")
-    reread = ctx.api.post(endpoint, {}, format="multipart")
+    reread = ctx.api.post(endpoint, {}, format="json")
     assert result.status_code == reread.status_code == 200, (result.data, reread.data)
     assert reread.data == result.data
     assert result.data["fields"] == {
@@ -110,6 +110,72 @@ def test_disagreeing_totals_are_left_for_manual_review():
     assert "montant_proforma_fournisseur" not in result["fields"]
     assert result["fields"]["numero_proforma_fournisseur"] == "026001"
     assert result["warnings"]
+
+
+COLUMN_PROFORMA = """\
+Variable symbol (use for payment identification):           00000002
+                      Proforma invoice No.: TEST-2388/26                 Page No.
+Delivery terms:CFR                                                         Tax ID: 0000000
+Place of tax liability: MA               Date of issue: 05.11.2026        Due date:
+Purchase order No.: OTHER-1234/26                                         30.11.2026
+
+                                                          Amount in EUR
+                                      Total               12 345,67
+                                      Deposit paid:        2 345,67
+                                      Total to be paid:   10 000,00
+"""
+
+
+def test_column_proforma_reads_gross_total_and_ignores_due_date_and_balance():
+    assert parse_supplier_proforma(COLUMN_PROFORMA) == {
+        "fields": {
+            "numero_proforma_fournisseur": "TEST-2388/26",
+            "date_proforma_fournisseur": "2026-11-05",
+            "montant_proforma_fournisseur": "12345.67",
+            "devise_proforma_fournisseur": "EUR",
+            "incoterm": "CFR",
+        },
+        "warnings": [],
+    }
+
+
+def test_column_proforma_does_not_fall_back_to_amount_payable():
+    text = COLUMN_PROFORMA.replace("Total               12 345,67", "")
+    result = parse_supplier_proforma(text)
+    assert "montant_proforma_fournisseur" not in result["fields"]
+    assert result["fields"]["numero_proforma_fournisseur"] == "TEST-2388/26"
+    assert "montant total" in result["warnings"][0]
+
+
+def test_column_total_reads_separated_currency_without_shortening_the_amount():
+    result = parse_supplier_proforma("Total Amount: 1 234,56   EUR")["fields"]
+    assert result["montant_proforma_fournisseur"] == "1234.56"
+    assert result["devise_proforma_fournisseur"] == "EUR"
+    assert "montant_proforma_fournisseur" not in parse_supplier_proforma(
+        "Total Amount: 1  234,56 EUR"
+    )["fields"]
+
+
+def test_summary_with_conflicting_currencies_leaves_financial_fields_for_review():
+    result = parse_supplier_proforma("Amount in EUR\nTotal: 1 234,56 USD")
+    assert result["fields"] == {}
+    assert result["warnings"]
+
+
+def test_summary_excluding_tax_does_not_supply_a_gross_total():
+    result = parse_supplier_proforma("Amount in EUR excluding tax\nTotal: 950 EUR")
+    assert not result["fields"]
+
+
+def test_unrelated_column_headers_do_not_override_issue_fields():
+    result = parse_supplier_proforma(
+        COLUMN_PROFORMA
+        + "\nDate     Due date\nProforma invoice No.     Page No.\nCurrency     Amount"
+    )
+    assert result["fields"]["devise_proforma_fournisseur"] == "EUR"
+    assert result["fields"]["date_proforma_fournisseur"] == "2026-11-05"
+    assert result["fields"]["numero_proforma_fournisseur"] == "TEST-2388/26"
+    assert not result["warnings"]
 
 
 def transit_dossier(ctx, *, complete=False):

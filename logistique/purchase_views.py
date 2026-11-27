@@ -121,6 +121,7 @@ class ImportTitleExtractView(CompanyAccessMixin, APIView):
 
 
 class SupplierProformaExtractView(ImportTitleExtractView):
+    parser_classes = (*ImportTitleExtractView.parser_classes, JSONParser)
     permission_message = "Vous n’avez pas les droits pour lire cette proforma fournisseur."
 
     def read_document(self, file):

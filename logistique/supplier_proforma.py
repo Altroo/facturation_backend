@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 
 from .import_title import (
+    _CURRENCY_RE,
     _currency_values,
     _fold,
     _parse_amount,
@@ -29,16 +30,61 @@ _LABELLED_LINES = {
     NUMBER: re.compile(
         r"(?:n(?:[°ºo]|umero)\.?\s*(?:de\s+)?pro[ -]?forma(?: facture)?"
         r"|pro[ -]?forma(?: invoice)?\s*(?:no\.?|number)"
-        r"|pro[ -]?forma(?: invoice)?(?=\s*#))(?:\s*[:=#]\s*|\s+)(.+)"
+        r"|pro[ -]?forma(?: invoice)?(?=\s*#))(?:(?:\s*[:=#]\s*|\s+)(.*))?"
     ),
-    DATE: re.compile(r"(?:date(?: de (?:la )?pro[ -]?forma)?|issue date)\s*[:=]\s*(.+)"),
+    DATE: re.compile(
+        r"(?:date(?: de (?:la )?pro[ -]?forma| of issue)?|issue date)"
+        r"(?:\s*[:=]\s*(.*))?"
+    ),
     AMOUNT: re.compile(
         r"(?:montant total(?: ttc)?|total (?:amount|ttc)|grand total"
-        r"|totale fattura\s*/\s*total amount)\s*(?::\s*|\s{2,})(.+)"
+        r"|totale fattura\s*/\s*total amount)(?:\s*[:=]\s*(.*))?"
     ),
-    CURRENCY: re.compile(r"(?:devise|currency|moneta\s*/\s*currency)(?:\s*[:=]\s*(.+))?"),
-    INCOTERM: re.compile(r"incoterm(?:s)?\s*[:=]\s*(.+)"),
+    CURRENCY: re.compile(r"(?:devise|currency|moneta\s*/\s*currency)(?:\s*[:=]\s*(.*))?"),
+    INCOTERM: re.compile(r"(?:incoterms?|delivery terms)(?:\s*[:=]\s*(.*))?"),
 }
+_COLUMN_GAP = re.compile(r" {2,}|\t+")
+_DOTTED_DATE = re.compile(r"\d{1,2}\.\d{1,2}\.\d{4}")
+_GROSS_TOTAL = re.compile(r"total(?:\s*:\s*|\s{2,})(.+)", re.I)
+
+
+def _labelled_values(row, following):
+    columns = _COLUMN_GAP.split(row)
+    for index, column in enumerate(columns):
+        column = column.strip()
+        folded = _fold(column)
+        for field, pattern in _LABELLED_LINES.items():
+            match = pattern.fullmatch(folded)
+            if not match:
+                continue
+            inline = column[match.start(1):].strip() if match.group(1) else ""
+            if field == AMOUNT:
+                # Keep the whole amount so split-off currency survives and multiple
+                # numeric columns are rejected by the amount validator.
+                value = "  ".join([inline, *columns[index + 1:]]).strip()
+            elif inline:
+                value = inline
+            elif index + 1 < len(columns) and (
+                field == CURRENCY or column.endswith((":", "=", "#"))
+            ):
+                value = columns[index + 1].strip()
+            else:
+                value = following if field == CURRENCY else ""
+            if field == CURRENCY and not inline and not column.endswith((":", "=")):
+                if not _CURRENCY_RE.fullmatch(_fold(value)):
+                    break
+            if value:
+                yield field, value
+            break
+
+
+def _parse_issue_date(value):
+    if _DOTTED_DATE.fullmatch(value):
+        try:
+            return datetime.strptime(value, "%d.%m.%Y").date().isoformat()
+        except ValueError:
+            return None
+    return _parse_date(value)
 
 
 def parse_supplier_proforma(text):
@@ -63,15 +109,11 @@ def parse_supplier_proforma(text):
 
     for index, line in enumerate(folded):
         following = lines[index + 1] if index + 1 < len(lines) else ""
-        for field, pattern in _LABELLED_LINES.items():
-            match = pattern.fullmatch(line)
-            if not match:
-                continue
-            value = lines[index][match.start(1):].strip() if match.group(1) else following
+        for field, value in _labelled_values(lines[index], following):
             if field == NUMBER:
                 record(field, value if re.fullmatch(r"[\w./-]{1,120}", value) else None)
             elif field == DATE:
-                record(field, _parse_date(value))
+                record(field, _parse_issue_date(value))
             elif field == AMOUNT:
                 record(field, _parse_amount(value))
                 candidates[CURRENCY].update(_currency_values(value))
@@ -83,6 +125,20 @@ def parse_supplier_proforma(text):
             elif field == INCOTERM:
                 term = _INCOTERMS.match(value)
                 record(field, term[1].upper() if term else None)
+
+        # The amount column labels the gross total. A separate "Total to be paid"
+        # may already subtract a deposit, so it cannot fill the pro forma amount.
+        heading_currency = line.removeprefix("amount in ")
+        if heading_currency != line and _CURRENCY_RE.fullmatch(heading_currency):
+            currencies = _currency_values(heading_currency)
+            total = _GROSS_TOTAL.fullmatch(following)
+            if len(currencies) == 1 and total:
+                row_currencies = _currency_values(total[1])
+                if row_currencies and row_currencies != currencies:
+                    invalid.update((AMOUNT, CURRENCY))
+                else:
+                    record(AMOUNT, _parse_amount(total[1]))
+                    candidates[CURRENCY].update(currencies)
 
         if italian_header:
             header = re.search(r"\bN\.\s*([0-9]+)\s+(\d{2}/\d{2}/\d{4})$", lines[index])
