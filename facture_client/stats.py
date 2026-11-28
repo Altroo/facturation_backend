@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.db.models import (
+    Case,
     Count,
     DecimalField,
     ExpressionWrapper,
@@ -9,6 +10,7 @@ from django.db.models import (
     Subquery,
     Sum,
     Value,
+    When,
 )
 from django.db.models.functions import Coalesce
 
@@ -17,6 +19,19 @@ from facture_avoir.models import AVOIR_ACTIVE_STATUSES, FactureAvoir
 from reglement.models import Reglement
 
 from .models import FactureClient
+
+
+PAYMENT_STATUS_PAID = "Payée"
+PAYMENT_STATUS_PARTIAL = "Partiellement payée"
+PAYMENT_STATUS_UNPAID = "Non payée"
+
+
+def payment_status_expression():
+    return Case(
+        When(net_total__lte=F("total_paid"), then=Value(PAYMENT_STATUS_PAID)),
+        When(total_paid__gt=0, then=Value(PAYMENT_STATUS_PARTIAL)),
+        default=Value(PAYMENT_STATUS_UNPAID),
+    )
 
 
 def get_stats_by_currency(company_id: int) -> dict:

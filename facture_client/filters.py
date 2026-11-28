@@ -1,6 +1,9 @@
+import django_filters
+
 from core.filters import BaseDocumentFilter
 
 from .models import FactureClient
+from .stats import annotate_payment_and_avoir_totals, payment_status_expression
 
 
 class FactureClientFilter(BaseDocumentFilter):
@@ -9,6 +12,16 @@ class FactureClientFilter(BaseDocumentFilter):
     numero_field = "numero_facture"
     req_field = "numero_bon_commande_client"
     date_field = "date_facture"
+
+    statut_paiement = django_filters.CharFilter(method="filter_payment_status")
+
+    @staticmethod
+    def filter_payment_status(queryset, _name, value):
+        if "net_total" not in queryset.query.annotations:
+            queryset = annotate_payment_and_avoir_totals(queryset)
+        return queryset.alias(payment_status=payment_status_expression()).filter(
+            payment_status=value
+        )
 
     class Meta:
         model = FactureClient

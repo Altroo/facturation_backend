@@ -14,12 +14,14 @@ from client.models import Client
 from company.models import Company
 from core.nectar import NECTAR_RAISON_SOCIALE
 from core.tests.helpers import DocConfig, SharedDocumentAPITestsMixin, SharedDocumentFilterTestsMixin, SharedDocumentModelTestsMixin, SharedDocumentAdminTestsMixin
+from facture_avoir.models import FactureAvoir
 from facture_client.admin import FactureClientAdmin, FactureClientLineAdmin
 from facture_client.utils import get_next_numero_facture_client
 from parameter.models import ModePaiement, Ville
 from facture_client.filters import FactureClientFilter
 from facture_client.models import FactureClient, FactureClientLine
 from facture_client.serializers import FactureClientSerializer
+from reglement.models import Reglement
 
 # -----------------------------------------------------------------------------
 # Fixtures
@@ -176,6 +178,59 @@ class TestFactureClientAPI(SharedDocumentAPITestsMixin):
 
     def test_list_facture_client_with_pagination(self):
         self.shared_test_list_with_pagination()
+
+    def test_list_facture_client_filters_by_payment_status_before_pagination(self):
+        unpaid = self.doc
+        partial, paid, credited = [
+            FactureClient.objects.create(
+                numero_facture=f"{number:04d}/25",
+                client=self.client_obj,
+                date_facture="2025-01-01",
+                statut="Accepté",
+                created_by_user=self.user,
+            )
+            for number in (3, 4, 5)
+        ]
+        invoice_total = Decimal("100.00")
+        FactureClient.objects.filter(
+            pk__in=[unpaid.pk, partial.pk, paid.pk, credited.pk]
+        ).update(total_ttc_apres_remise=invoice_total)
+        Reglement.objects.create(
+            facture_client=unpaid, montant=invoice_total, statut="Annulé"
+        )
+        Reglement.objects.create(facture_client=partial, montant=Decimal("25.00"))
+        Reglement.objects.create(facture_client=paid, montant=invoice_total)
+        credit = FactureAvoir.objects.create(
+            facture_origine=credited,
+            date_avoir="2025-01-02",
+            motif_avoir="annulation",
+            statut="Accepté",
+            created_by_user=self.user,
+        )
+        FactureAvoir.objects.filter(pk=credit.pk).update(
+            total_ttc_apres_remise=invoice_total
+        )
+
+        for payment_status, expected_invoices in (
+            ("Payée", [credited, paid]),
+            ("Partiellement payée", [partial]),
+            ("Non payée", [unpaid]),
+        ):
+            response = self.client_api.get(
+                self._list_create_url(),
+                {
+                    "company_id": self.company.pk,
+                    "statut_paiement": payment_status,
+                    "pagination": "true",
+                    "page_size": 1,
+                },
+            )
+
+            assert response.status_code == status.HTTP_200_OK
+            assert response.data["count"] == len(expected_invoices)
+            assert len(response.data["results"]) == 1
+            assert response.data["results"][0]["id"] == expected_invoices[0].pk
+            assert response.data["results"][0]["statut_paiement"] == payment_status
 
     def test_create_facture_client_basic(self):
         self.shared_test_create_basic()

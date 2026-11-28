@@ -13,6 +13,7 @@ from core.serializers import (
     update_document_devise_on_first_line,
 )
 from .models import FactureClient, FactureClientLine
+from .stats import PAYMENT_STATUS_PAID, PAYMENT_STATUS_PARTIAL, PAYMENT_STATUS_UNPAID
 from facture_avoir.models import FactureAvoir
 from reglement.models import Reglement
 
@@ -79,10 +80,10 @@ class FactureClientPaymentFieldsMixin:
         total_paye = self._get_total_paye(obj)
         reste_a_payer = self.get_reste_a_payer(obj)
         if reste_a_payer <= 0:
-            return "Payée"
+            return PAYMENT_STATUS_PAID
         if total_paye > 0:
-            return "Partiellement payée"
-        return "Non payée"
+            return PAYMENT_STATUS_PARTIAL
+        return PAYMENT_STATUS_UNPAID
 
 
 class FactureClientListSerializer(FactureClientPaymentFieldsMixin, BaseListSerializer):
