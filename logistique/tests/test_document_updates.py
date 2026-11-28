@@ -490,6 +490,10 @@ def test_revised_proforma_updates_the_selected_existing_line(
     )
     assert proposed.status_code == 200, proposed.data
     assert proposed.data["workflow"]["proforma_lines_editable"] is True
+    assert proposed.data["change_requests"][0]["totaux_proposes"] == {
+        "articles": format(original.total_achat + Decimal("256.25"), ".2f"),
+        "proforma": "38888.89", "devise": "EUR",
+    }
     changes = proposed.data["change_requests"][0]["changes"]
     line_change = next(change for change in changes if change["field"] == "lignes")
     assert "104.800" in line_change["before"] and "102.500" in line_change["after"]

@@ -672,6 +672,28 @@ class LogisticsOrderDetailSerializer(LogisticsOrderBaseSerializer):
 
         return dossier_documents(obj, self.context.get("request"))
 
+    @staticmethod
+    def _proposed_proforma_totals(order, item):
+        data = item.proposed_data
+        if item.statut != "pending" or not data or data.get("action") != "proforma":
+            return None
+        # The proposal has passed PurchaseProformaSerializer. Round each line
+        # to the same precision as its persisted total before summing.
+        articles = order.cout_achat
+        if "lignes" in data:
+            articles = sum(
+                (Decimal(str(line["quantity"])) * Decimal(str(line["prix_achat"]))).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                for line in data["lignes"]
+            )
+        amount = Decimal(str(data.get("montant_proforma_fournisseur", order.montant_proforma_fournisseur)))
+        return {
+            "articles": format(articles, ".2f"),
+            "proforma": format(amount, ".2f"),
+            "devise": data.get("devise_proforma_fournisseur", order.devise_proforma_fournisseur),
+        }
+
     def get_change_requests(self, obj):
         result = []
         request = self.context.get("request")
@@ -702,6 +724,7 @@ class LogisticsOrderDetailSerializer(LogisticsOrderBaseSerializer):
                     "decided_at": item.decided_at,
                     "applied_at": item.applied_at,
                     "has_proposal": bool(item.proposed_data),
+                    "totaux_proposes": self._proposed_proforma_totals(obj, item),
                     "changes": changes,
                 }
             )
