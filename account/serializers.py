@@ -30,6 +30,7 @@ class MembershipSerializer(serializers.ModelSerializer):
     role = serializers.CharField(write_only=True)
     can_validate_factures = serializers.BooleanField(required=False, default=False)
     can_change_document_status = serializers.BooleanField(required=False, default=False)
+    can_add_payment = serializers.BooleanField(required=False)
 
     # Returned for read‑only purposes
     raison_sociale = serializers.CharField(source="company.name", read_only=True)
@@ -43,6 +44,7 @@ class MembershipSerializer(serializers.ModelSerializer):
             "raison_sociale",
             "can_validate_factures",
             "can_change_document_status",
+            "can_add_payment",
         ]
 
     def to_representation(self, instance):
@@ -127,6 +129,8 @@ class MembershipSerializer(serializers.ModelSerializer):
             instance.can_change_document_status = validated_data.pop(
                 "can_change_document_status"
             )
+        if "can_add_payment" in validated_data:
+            instance.can_add_payment = validated_data.pop("can_add_payment")
 
         instance.save()
         return instance

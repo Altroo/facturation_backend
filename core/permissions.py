@@ -3,7 +3,7 @@ Permission utilities for group-based access control.
 
 Group definitions:
 - Caissier: Full access (create, read, update, delete, print)
-- Comptable: Read and print only
+- Comptable: Read and print, with optional customer invoice payment creation
 - Commercial: Create documents (factures, devis, pro forma, bon_livraison), no users/companies, no prix_vente update
 - Lecture: View only (no print, no create, no delete, no edit)
 """
@@ -20,7 +20,7 @@ from core.constants import (
 )
 
 if TYPE_CHECKING:
-    from account.models import CustomUser
+    from account.models import CustomUser, Membership
 
 
 def get_user_role(user: "CustomUser", company_id: int) -> str:
@@ -87,6 +87,14 @@ def can_create(user: "CustomUser", company_id: int, model_name: str = "") -> boo
 
     # Comptable and Lecture cannot create
     return False
+
+
+def can_add_payment(membership: "Membership") -> bool:
+    """Check whether this company membership can create customer invoice payments."""
+    role = membership.role.name if membership.role else None
+    return role in (ROLE_CAISSIER, ROLE_COMMERCIAL) or (
+        role == ROLE_COMPTABLE and membership.can_add_payment
+    )
 
 
 def can_update(user: "CustomUser", company_id: int, field_name: str = "") -> bool:

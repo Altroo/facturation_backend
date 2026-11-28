@@ -223,6 +223,12 @@ class Membership(models.Model):
         help_text=_("Autorise cet utilisateur à modifier le statut des documents."),
     )
 
+    can_add_payment = models.BooleanField(
+        default=False,
+        verbose_name=_("Ajouter un paiement"),
+        help_text=_("Autorise un comptable à enregistrer des paiements sur les factures client de cette société."),
+    )
+
     history = HistoricalRecords(
         verbose_name=_("Historique Membre"),
         verbose_name_plural=_("Historiques Membres"),

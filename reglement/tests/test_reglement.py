@@ -428,6 +428,43 @@ class TestReglementAPI:
         assert response.data["libelle"] == "New payment"
         assert Decimal(response.data["montant"]) == Decimal("200.00")
 
+    def test_comptable_requires_company_payment_permission(self):
+        accountant = CustomUser.objects.create_user(
+            email="invoice-accountant@example.com", password="pass"
+        )
+        role = Role.objects.get(name="Comptable")
+        membership = Membership.objects.create(
+            user=accountant, company=self.company, role=role
+        )
+        Membership.objects.create(
+            user=accountant,
+            company=Company.objects.create(raison_sociale="Other company", ICE="OTHER"),
+            role=role,
+            can_add_payment=True,
+        )
+        self.client_api.force_authenticate(user=accountant)
+        payload = {
+            "facture_client": self.facture.id,
+            "mode_reglement": self.mode_reglement.id,
+            "libelle": "Accountant payment",
+            "montant": "50.00",
+        }
+
+        response = self.client_api.post(self._list_create_url(), payload, format="json")
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+        membership.can_add_payment = True
+        membership.save(update_fields=["can_add_payment"])
+        response = self.client_api.post(self._list_create_url(), payload, format="json")
+        assert response.status_code == status.HTTP_201_CREATED
+        assert Decimal(response.data["montant"]) == Decimal("50.00")
+
+        payment_url = self._detail_url(response.data["id"])
+        assert self.client_api.put(
+            payment_url, {**payload, "montant": "60.00"}, format="json"
+        ).status_code == status.HTTP_403_FORBIDDEN
+        assert self.client_api.delete(payment_url).status_code == status.HTTP_403_FORBIDDEN
+
     @pytest.mark.parametrize("include_payment_date", [False, True])
     def test_create_reglement_with_default_calendar_dates(self, include_payment_date):
         payload = {

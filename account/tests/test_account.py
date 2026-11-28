@@ -506,6 +506,42 @@ class TestAccountAPIExtras:
             status.HTTP_400_BAD_REQUEST,
         )
 
+    def test_accountant_payment_permission_can_be_granted_and_revoked(self):
+        from company.models import Company
+
+        company = Company.objects.create(raison_sociale="Payment permissions", ICE="PAY")
+        role = Role.objects.get(name="Comptable")
+        role_assignment = {"company_id": company.pk, "role": role.name}
+        response = self.auth_client.post(
+            reverse("account:users"),
+            {
+                "email": "accountant-permission@example.com",
+                "first_name": "New",
+                "last_name": "Accountant",
+                "companies": [{**role_assignment, "can_add_payment": True}],
+            },
+            format="json",
+        )
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        accountant = self.user_model.objects.get(email="accountant-permission@example.com")
+        assert accountant.memberships.get(company=company).can_add_payment is True
+
+        account_url = reverse("account:users_detail", args=[accountant.pk])
+        assert self.auth_client.get(account_url).data["companies"][0]["can_add_payment"]
+
+        accountant_client = APIClient()
+        accountant_client.force_authenticate(user=accountant)
+        companies_url = reverse("company:company-by-user")
+        assert accountant_client.get(companies_url).data[0]["can_add_payment"] is True
+
+        response = self.auth_client.put(
+            account_url,
+            {"companies": [{**role_assignment, "can_add_payment": False}]},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert accountant_client.get(companies_url).data[0]["can_add_payment"] is False
+
     # User detail: cannot operate on self
     def test_user_detail_get_self_404(self):
         url = reverse("account:users_detail", args=[self.user.pk])

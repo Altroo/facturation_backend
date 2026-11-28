@@ -31,6 +31,7 @@ class MembershipUserSerializer(serializers.ModelSerializer):
             "role",
             "can_validate_factures",
             "can_change_document_status",
+            "can_add_payment",
         ]
         read_only_fields = fields
 
@@ -56,6 +57,7 @@ class MembershipCompanySerializer(serializers.ModelSerializer):
             "role",
             "can_validate_factures",
             "can_change_document_status",
+            "can_add_payment",
         ]
         read_only_fields = fields
 
@@ -89,6 +91,7 @@ class CompanyBasicListSerializer(serializers.ModelSerializer):
     role = serializers.SerializerMethodField()
     can_validate_factures = serializers.SerializerMethodField()
     can_change_document_status = serializers.SerializerMethodField()
+    can_add_payment = serializers.SerializerMethodField()
 
     class Meta:
         model = Company
@@ -101,6 +104,7 @@ class CompanyBasicListSerializer(serializers.ModelSerializer):
             "inventory_management_enabled",
             "can_validate_factures",
             "can_change_document_status",
+            "can_add_payment",
         ]
         read_only_fields = fields
 
@@ -160,6 +164,19 @@ class CompanyBasicListSerializer(serializers.ModelSerializer):
             return False
         membership = Membership.objects.filter(user=request.user, company=obj).first()
         return bool(membership and membership.can_change_document_status)
+
+
+    def get_can_add_payment(self, obj):
+        user_memberships = getattr(obj, "_user_memberships", None)
+        if user_memberships is not None:
+            return bool(user_memberships and user_memberships[0].can_add_payment)
+
+        request: Request | None = self.context.get("request")
+        if not request:
+            return False
+        return Membership.objects.filter(
+            user=request.user, company=obj, can_add_payment=True
+        ).exists()
 
 
 class CompanySerializer(serializers.ModelSerializer):
@@ -369,6 +386,7 @@ class ManagedByItemSerializer(serializers.Serializer):
     role = serializers.CharField()
     can_validate_factures = serializers.BooleanField(required=False, default=False)
     can_change_document_status = serializers.BooleanField(required=False, default=False)
+    can_add_payment = serializers.BooleanField(required=False)
 
     class Meta:
         fields = [
@@ -376,6 +394,7 @@ class ManagedByItemSerializer(serializers.Serializer):
             "role",
             "can_validate_factures",
             "can_change_document_status",
+            "can_add_payment",
         ]
 
 
@@ -399,8 +418,11 @@ class CompanyDetailSerializer(CompanySerializer):
         Replace the company's memberships with the supplied list of
         {'pk': user_id, 'role': role_name} dictionaries.
         """
-        # Remove all existing memberships for this company
-        Membership.objects.filter(company=company).delete()
+        memberships = Membership.objects.filter(company=company)
+        previous_payment_permissions = dict(
+            memberships.values_list("user_id", "can_add_payment")
+        )
+        memberships.delete()
 
         for item in items:
             user_id = item["pk"]
@@ -419,6 +441,9 @@ class CompanyDetailSerializer(CompanySerializer):
                 role=role_group,
                 can_validate_factures=can_validate_factures,
                 can_change_document_status=can_change_document_status,
+                can_add_payment=item.get(
+                    "can_add_payment", previous_payment_permissions.get(user_id, False)
+                ),
             )
 
     def update(self, instance, validated_data):
@@ -448,6 +473,7 @@ class CompanyDetailSerializer(CompanySerializer):
                 "role": m.role.name,
                 "can_validate_factures": m.can_validate_factures,
                 "can_change_document_status": m.can_change_document_status,
+                "can_add_payment": m.can_add_payment,
             }
             for m in instance.memberships.select_related("user", "role")
         ]

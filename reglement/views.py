@@ -24,7 +24,7 @@ from core.pdf_utils import (
 )
 from core.permissions import (
     can_change_document_status,
-    can_create,
+    can_add_payment,
     can_update,
     can_delete,
     can_print,
@@ -127,15 +127,15 @@ class ReglementListCreateView(CompanyAccessMixin, APIView):
         except FactureClient.DoesNotExist:
             raise Http404(_("Facture client introuvable."))
 
-        if not Membership.objects.filter(
+        membership = Membership.objects.select_related("role").filter(
             user=request.user, company_id=facture_client.client.company_id
-        ).exists():
+        ).first()
+        if membership is None:
             raise PermissionDenied(
                 _("Vous n'êtes pas autorisé à créer un règlement pour cette société.")
             )
 
-        # Check if user has created permission
-        if not can_create(request.user, facture_client.client.company_id):
+        if not can_add_payment(membership):
             raise PermissionDenied(
                 _("Vous n'avez pas les droits pour créer un règlement.")
             )

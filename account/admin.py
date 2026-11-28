@@ -113,12 +113,14 @@ class MembershipAdmin(ModelAdmin):
         "role",
         "can_validate_factures",
         "can_change_document_status",
+        "can_add_payment",
     )
     list_filter = (
         "role",
         "company",
         "can_validate_factures",
         "can_change_document_status",
+        "can_add_payment",
     )
     search_fields = ("user__email", "company__raison_sociale", "role__name")
 
@@ -186,6 +188,7 @@ class HistoricalMembershipAdmin(admin.ModelAdmin):
         "company",
         "role",
         "can_validate_factures",
+        "can_add_payment",
         "history_type",
         "history_date",
         "history_user",

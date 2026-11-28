@@ -20,6 +20,7 @@ from .models import Company
 from .serializers import (
     CompanySerializer,
     CompanyDetailSerializer,
+    ManagedByItemSerializer,
     CompanyListSerializer,
     CompanyBasicListSerializer,
 )
@@ -103,7 +104,11 @@ class CompanyListCreateView(APIView):
 
         managed_by = request.data.get("managed_by")
         if managed_by:
-            CompanyDetailSerializer.update_memberships(company, managed_by)
+            managed_by_serializer = ManagedByItemSerializer(data=managed_by, many=True)
+            managed_by_serializer.is_valid(raise_exception=True)
+            CompanyDetailSerializer.update_memberships(
+                company, managed_by_serializer.validated_data
+            )
 
         response_serializer = CompanyDetailSerializer(
             company, context={"request": request}
