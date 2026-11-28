@@ -12,13 +12,18 @@ CHANGES_EN = (
 
 
 def get_release(apps, schema_editor):
-    return apps.get_model("ws", "ChangelogEntry").objects.using(
-        schema_editor.connection.alias
-    ).get(date="2026-11-28", platform="web")
+    return (
+        apps.get_model("ws", "ChangelogEntry")
+        .objects.using(schema_editor.connection.alias)
+        .filter(date="2026-11-28", platform="web")
+        .first()
+    )
 
 
 def update_release(apps, schema_editor):
     entry = get_release(apps, schema_editor)
+    if entry is None:
+        raise ValueError("Missing changelog entry for this release date")
     if entry.version == "3.8.43":
         return
     if entry.version != "3.8.42":
@@ -32,7 +37,7 @@ def update_release(apps, schema_editor):
 
 def restore_release(apps, schema_editor):
     entry = get_release(apps, schema_editor)
-    if entry.version == "3.8.42":
+    if entry is None or entry.version == "3.8.42":
         return
     if (
         entry.version != "3.8.43"
