@@ -1,7 +1,9 @@
 """Supplier dossier operations shared by saves and approved corrections."""
 
 import json
+from collections import Counter
 from copy import copy
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, cast
 
 from django.db import transaction
@@ -38,6 +40,7 @@ from .purchase import (
     create_purchase_schedule,
     payment_blocker,
     preparation_blocker,
+    proforma_lines_editable,
     update_unsubmitted_purchase_total,
     validate_purchase_transition,
 )
@@ -121,6 +124,78 @@ def _append_original_documents(order, files, *, step, user, rollback_uploads):
             new_value=document.file.name.rsplit("/", 1)[-1],
         )
     getattr(order, "_prefetched_objects_cache", {}).pop("documents_originaux", None)
+
+
+def _apply_validated_proforma_lines(order, lines):
+    existing = {line.pk: line for line in order.lignes.select_for_update().order_by("pk")}
+    identifiers = [line.get("id") for line in lines]
+    if all(pk is None for pk in identifiers):
+        # Older clients resubmit every validated line without an ID. Accept a
+        # round-trip, including repeated articles and changes in display order.
+        saved = Counter(
+            (line.article_id, line.quantity, line.prix_achat, line.expected_emplacement_id)
+            for line in existing.values()
+        )
+        located = Counter(
+            (line["article"], line["quantity"], line["prix_achat"], line["expected_emplacement"])
+            for line in lines if "expected_emplacement" in line
+        )
+        unlocated = Counter(
+            (line["article"], line["quantity"], line["prix_achat"])
+            for line in lines if "expected_emplacement" not in line
+        )
+        remaining = Counter()
+        for key, count in (saved - located).items():
+            remaining[key[:3]] += count
+        if not located - saved and remaining == unlocated:
+            return
+        raise ValidationError(
+            {"lignes": "Rechargez le dossier pour corriger les quantités ou les prix des articles."}
+        )
+
+    if set(identifiers) != existing.keys() or len(identifiers) != len(existing):
+        raise ValidationError(
+            {"lignes": "Corrigez les quantités ou les prix des lignes existantes. Les ajouts et retraits ne sont pas autorisés dans cette correction."}
+        )
+
+    changes = []
+    for data in lines:
+        line = existing[data["id"]]
+        if (
+            data["article"] != line.article_id
+            or data.get("expected_emplacement", line.expected_emplacement_id) != line.expected_emplacement_id
+        ):
+            raise ValidationError(
+                {"lignes": "Corrigez les quantités ou les prix sans remplacer les articles ni leurs emplacements."}
+            )
+        if (line.quantity, line.prix_achat) != (data["quantity"], data["prix_achat"]):
+            changes.append((line, data))
+    if not changes:
+        return
+
+    installments = list(order.echeances_paiement.select_for_update().order_by("pk"))
+    if not proforma_lines_editable(order, installments):
+        raise ValidationError(
+            {"lignes": "Un paiement ou une réception est déjà engagé. Les quantités et prix ne peuvent plus être corrigés ici."}
+        )
+    purchase_cost = sum(
+        (data["quantity"] * data["prix_achat"]).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        for data in lines
+    )
+    total_cost = (
+        order.cout_total - order.cout_achat + purchase_cost
+        if order.devise_proforma_fournisseur == "MAD" else order.cout_total
+    )
+    if max(purchase_cost, total_cost) > Decimal("9999999999.99"):
+        raise ValidationError(
+            {"lignes": "Le coût des articles dépasse le montant maximal autorisé."}
+        )
+    for line, data in changes:
+        line.quantity = data["quantity"]
+        line.prix_achat = data["prix_achat"]
+        line.save(update_fields=["quantity", "prix_achat", "total_achat"])
 
 
 def apply_purchase_action(order, request, approval, *, rollback_uploads):
@@ -240,24 +315,7 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
                     }
                 )
             if lines is not None:
-                existing_lines = list(order.lignes.order_by("id"))
-                same_lines = len(lines) == len(existing_lines) and all(
-                    line["article"] == old.article_id
-                    and line["quantity"] == old.quantity
-                    and line["prix_achat"] == old.prix_achat
-                    and line.get("expected_emplacement", old.expected_emplacement_id)
-                    == old.expected_emplacement_id
-                    for line, old in zip(lines, existing_lines)
-                )
-                if not same_lines:
-                    raise ValidationError(
-                        {
-                            "lignes": (
-                                "Les articles validés restent liés à l’échéancier et aux réceptions. "
-                                "Ils ne peuvent pas être remplacés."
-                            )
-                        }
-                    )
+                _apply_validated_proforma_lines(order, lines)
                 lines = None
             total = values.get(
                 "montant_proforma_fournisseur", order.montant_proforma_fournisseur

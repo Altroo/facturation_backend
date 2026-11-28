@@ -2,6 +2,7 @@ import io
 import json
 import shutil
 from datetime import date
+from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
@@ -13,6 +14,7 @@ from reportlab.pdfgen import canvas
 from logistique.models import LogisticsOrder, LogisticsOriginalDocument
 from logistique.supplier_proforma import parse_supplier_proforma
 from logistique.tests.helpers import authenticated, purchase_post, validated_dossier
+from stock.models import StockReceipt
 
 pytestmark = pytest.mark.django_db
 
@@ -445,3 +447,96 @@ def test_proforma_total_approval_rechecks_installments_during_review(
     assert str(order.montant_proforma_fournisseur) == "40121.80"
     assert advance.montant_prevu == before
     assert order.change_requests.get().statut == "pending"
+
+
+@pytest.mark.parametrize("activity_after_proposal", [None, "payment", "receipt"])
+def test_revised_proforma_updates_the_selected_existing_line(
+    purchase_context, activity_after_proposal,
+):
+    ctx = purchase_context
+    order = validated_dossier(ctx, condition="advance30_documentary70", total="40121.80")
+    original = order.lignes.get()
+    duplicate = order.lignes.create(
+        article=original.article,
+        quantity=Decimal("104.800"),
+        prix_achat=Decimal("0.00"),
+        devise_prix_achat="EUR",
+        expected_emplacement=original.expected_emplacement,
+    )
+    old_values = list(order.lignes.order_by("pk").values_list("pk", "quantity", "prix_achat"))
+    lines = [
+        {
+            "id": row.pk, "article": row.article_id,
+            "quantity": str(row.quantity) if row.pk == original.pk else "102.500",
+            "prix_achat": str(row.prix_achat) if row.pk == original.pk else "2.50",
+            "expected_emplacement": row.expected_emplacement_id,
+        }
+        for row in (duplicate, original)
+    ]
+
+    proposed = ctx.api.post(
+        reverse("logistique:logistique-purchase", args=[order.pk]),
+        {
+            "action": "demander_modification",
+            "etape": "proforma",
+            "remarque": "Le fournisseur a ajusté le deuxième article.",
+            "modifications": json.dumps({
+                "action": "proforma", "condition_achat": order.condition_achat,
+                "montant_proforma_fournisseur": "38888.89", "lignes": lines,
+            }),
+            "proforma_fournisseur_file": pdf("proforma-revisee.pdf"),
+        },
+        format="multipart",
+    )
+    assert proposed.status_code == 200, proposed.data
+    assert proposed.data["workflow"]["proforma_lines_editable"] is True
+    changes = proposed.data["change_requests"][0]["changes"]
+    line_change = next(change for change in changes if change["field"] == "lignes")
+    assert "104.800" in line_change["before"] and "102.500" in line_change["after"]
+    assert list(order.lignes.order_by("pk").values_list("pk", "quantity", "prix_achat")) == old_values
+
+    if activity_after_proposal == "payment":
+        order.echeances_paiement.filter(declencheur="advance").update(demandee_le=timezone.now())
+    if activity_after_proposal == "receipt":
+        StockReceipt.objects.create(company=ctx.company, logistics_order=order, created_by=ctx.creator)
+    approved = purchase_post(
+        ctx, order, "approuver_modification", client=authenticated(ctx.responsible),
+        demande_id=order.change_requests.get().pk,
+    )
+
+    if activity_after_proposal:
+        assert approved.status_code == 400
+        assert "lignes" in approved.data["details"]
+        assert list(order.lignes.order_by("pk").values_list("pk", "quantity", "prix_achat")) == old_values
+        assert order.change_requests.get().statut == "pending"
+    else:
+        assert approved.status_code == 200, approved.data
+        assert approved.data["change_requests"][0]["statut"] == "applied"
+        assert approved.data["montant_proforma_fournisseur"] == "38888.89"
+        assert approved.data["workflow"]["etape_courante"] == "titre"
+        assert approved.data["proforma_fournisseur_file"].endswith("/proforma-revisee.pdf")
+        duplicate.refresh_from_db()
+        assert str(duplicate.quantity) == "102.500"
+        assert str(duplicate.prix_achat) == "2.50"
+        assert str(duplicate.total_achat) == "256.25"
+        assert list(order.lignes.order_by("pk").values_list("pk", flat=True)) == [original.pk, duplicate.pk]
+
+
+def test_proforma_line_cost_overflow_returns_validation_error(purchase_context):
+    ctx = purchase_context
+    order = validated_dossier(ctx)
+    line = order.lignes.get()
+    response = purchase_post(
+        ctx, order, "demander_modification", etape="proforma",
+        remarque="Corriger le prix d’achat.",
+        modifications={
+            "action": "proforma", "condition_achat": order.condition_achat,
+            "lignes": [{
+                "id": line.pk, "article": line.article_id,
+                "quantity": "10000.000", "prix_achat": "1000000.00",
+            }],
+        },
+    )
+    assert response.status_code == 400
+    assert "montant maximal" in str(response.data["details"]["lignes"])
+    assert not order.change_requests.exists()

@@ -103,6 +103,7 @@ class PurchaseDossierSerializer(serializers.Serializer):
 
 
 class PurchaseLineSerializer(serializers.Serializer):
+    id = serializers.IntegerField(min_value=1, required=False)
     article = serializers.IntegerField(min_value=1)
     quantity = serializers.DecimalField(
         max_digits=10, decimal_places=3, min_value=Decimal("0.001")

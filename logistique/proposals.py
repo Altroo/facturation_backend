@@ -44,7 +44,7 @@ def _json(value):
     return json.loads(json.dumps(value, cls=DjangoJSONEncoder))
 
 
-def state_for(order, data, *, include_schedule=False):
+def state_for(order, data, *, include_schedule=False, include_line_ids=False):
     """Compare only submitted values so another step can progress while review is pending."""
     result = {}
     fields = {field.name: field for field in order._meta.fields}
@@ -59,11 +59,10 @@ def state_for(order, data, *, include_schedule=False):
             order.marques.order_by("pk").values_list("pk", flat=True)
         )
     if "lignes" in data:
-        result["lignes"] = list(
-            order.lignes.order_by("pk").values(
-                "article_id", "quantity", "prix_achat", "expected_emplacement_id"
-            )
-        )
+        line_fields = ["article_id", "quantity", "prix_achat", "expected_emplacement_id"]
+        if include_line_ids:
+            line_fields.append("id")
+        result["lignes"] = list(order.lignes.order_by("pk").values(*line_fields))
     if include_schedule:
         result["echeancier_paiement"] = list(
             order.echeances_paiement.select_for_update().order_by("pk").values(
@@ -179,7 +178,13 @@ def prepare_proposal(order, item, request, apply_action):
         except ValidationError as exc:
             raise ValidationError({amount_field: exc.detail}) from exc
         includes_schedule = proposed_total != order.montant_proforma_fournisseur
-    item.original_data = state_for(order, initial_data, include_schedule=includes_schedule)
+    lines = data.get("lignes")
+    include_line_ids = isinstance(lines, list) and any(
+        isinstance(line, dict) and "id" in line for line in lines
+    )
+    item.original_data = state_for(
+        order, initial_data, include_schedule=includes_schedule, include_line_ids=include_line_ids,
+    )
     before = display_values(order, data)
     original_paths = {field: getattr(order, field).name for field in files}
     # Stream a copy during preview; storage must not move the temporary upload.
@@ -288,6 +293,7 @@ def apply_proposal(order, item, request, apply_action):
         order,
         current_data,
         include_schedule="echeancier_paiement" in item.original_data,
+        include_line_ids=any("id" in line for line in item.original_data.get("lignes", [])),
     ) != item.original_data:
         raise ValidationError(
             {
