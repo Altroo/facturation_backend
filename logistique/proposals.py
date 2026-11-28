@@ -20,7 +20,7 @@ from .documents import (
 from .history import BUSINESS_FIELDS, business_snapshot
 from .models import LogisticsChangeRequestFile
 from .purchase import action_step
-from .serializers import validate_logistics_document
+from .serializers import LogisticsSupplierProformaReviewSerializer, validate_logistics_document
 
 FILE_FIELDS = {
     "proforma_fournisseur_file",
@@ -44,7 +44,7 @@ def _json(value):
     return json.loads(json.dumps(value, cls=DjangoJSONEncoder))
 
 
-def state_for(order, data):
+def state_for(order, data, *, include_schedule=False):
     """Compare only submitted values so another step can progress while review is pending."""
     result = {}
     fields = {field.name: field for field in order._meta.fields}
@@ -62,6 +62,12 @@ def state_for(order, data):
         result["lignes"] = list(
             order.lignes.order_by("pk").values(
                 "article_id", "quantity", "prix_achat", "expected_emplacement_id"
+            )
+        )
+    if include_schedule:
+        result["echeancier_paiement"] = list(
+            order.echeances_paiement.select_for_update().order_by("pk").values(
+                "id", "montant_prevu", "pourcentage", "devise", "methode_paiement", "declencheur", "date_echeance"
             )
         )
     if data.get("action") == "corriger_paiement":
@@ -89,6 +95,12 @@ def state_for(order, data):
 
 def display_values(order, data):
     values = business_snapshot(order, include_lines="lignes" in data)
+    if data.get("action") == "proforma" and "montant_proforma_fournisseur" in data:
+        values["echeancier_paiement"] = "\n".join(
+            f"{'Avance' if item.declencheur == 'advance' else 'Paiement'} "
+            f"{item.pourcentage:.0f} % : {item.montant_prevu:.2f} {item.devise}"
+            for item in order.echeances_paiement.order_by("pk")
+        )
     if not order.is_supplier_purchase:
         values.update(
             description=order.description or "",
@@ -158,7 +170,16 @@ def prepare_proposal(order, item, request, apply_action):
     initial_data = {**data, **{field: None for field in files}}
     if data["action"] == "proforma":
         initial_data.setdefault("proforma_fournisseur_file", None)
-    item.original_data = state_for(order, initial_data)
+    amount_field = "montant_proforma_fournisseur"
+    includes_schedule = False
+    if data["action"] == "proforma" and order.is_proforma_step_complete and amount_field in data:
+        try:
+            field = LogisticsSupplierProformaReviewSerializer().fields[amount_field]
+            proposed_total = field.run_validation(data[amount_field])
+        except ValidationError as exc:
+            raise ValidationError({amount_field: exc.detail}) from exc
+        includes_schedule = proposed_total != order.montant_proforma_fournisseur
+    item.original_data = state_for(order, initial_data, include_schedule=includes_schedule)
     before = display_values(order, data)
     original_paths = {field: getattr(order, field).name for field in files}
     # Stream a copy during preview; storage must not move the temporary upload.
@@ -187,6 +208,7 @@ def prepare_proposal(order, item, request, apply_action):
             labels = {
                 **BUSINESS_FIELDS,
                 "lignes": "Articles de la proforma fournisseur",
+                "echeancier_paiement": "Échéancier de paiement",
                 "reference_paiement": "Référence du paiement",
                 "commentaire_paiement": "Commentaire du paiement",
                 "reference": "Référence de réception",
@@ -262,7 +284,11 @@ def apply_proposal(order, item, request, apply_action):
     current_data = {**data, **{document.field: None for document in documents}}
     if "proforma_fournisseur_file" in item.original_data:
         current_data.setdefault("proforma_fournisseur_file", None)
-    if state_for(order, current_data) != item.original_data:
+    if state_for(
+        order,
+        current_data,
+        include_schedule="echeancier_paiement" in item.original_data,
+    ) != item.original_data:
         raise ValidationError(
             {
                 "modifications": "Des valeurs ont changé depuis cette proposition. Refusez-la et demandez une nouvelle proposition."

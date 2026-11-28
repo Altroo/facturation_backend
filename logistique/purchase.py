@@ -55,6 +55,88 @@ def validate_condition(code, total):
         )
 
 
+def _split_purchase_total(total, percentages):
+    assigned = Decimal("0")
+    amounts = []
+    for index, percentage in enumerate(percentages):
+        amount = (
+            total - assigned
+            if index == len(percentages) - 1
+            else (total * Decimal(percentage) / 100).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        )
+        assigned += amount
+        amounts.append(amount)
+    return amounts
+
+
+def _schedule_matches_proforma(order, installments):
+    return (
+        bool(installments)
+        and sum(item.pourcentage for item in installments) == 100
+        and all(
+            item.pourcentage > 0 and item.devise == order.devise_proforma_fournisseur
+            for item in installments
+        )
+    )
+
+
+def _payments_unsubmitted(order, installments):
+    return (
+        order.statut_paiement == "Non demandé"
+        and order.demande_paiement_email_statut == "Non demandé"
+        and not order.paiement_assigne_a_id
+        and not any(
+            item.demandee_le
+            or item.execution_enregistree_le
+            or item.paiement_valide_le
+            or item.date_paiement
+            or item.montant_paye
+            or item.justificatif_file
+            or item.reference_bancaire
+            or item.statut_traitement != "Paiement à traiter"
+            or item.preuve_email_statut != "Non demandé"
+            for item in installments
+        )
+    )
+
+
+def proforma_total_editable(order, installments):
+    return _schedule_matches_proforma(order, installments) and _payments_unsubmitted(
+        order, installments
+    )
+
+
+def update_unsubmitted_purchase_total(order, total):
+    # The purchase workflow holds the order lock. Recheck the installment state
+    # at approval since accounting may have received a payment in the meantime.
+    installments = list(order.echeances_paiement.select_for_update().order_by("pk"))
+    if not _payments_unsubmitted(order, installments):
+        raise ValidationError(
+            {
+                "montant_proforma_fournisseur": (
+                    "Un paiement est déjà engagé. Faites corriger le montant avec la comptabilité."
+                )
+            }
+        )
+    amounts = _split_purchase_total(total, [item.pourcentage for item in installments])
+    if not _schedule_matches_proforma(order, installments) or any(
+        amount <= 0 for amount in amounts
+    ):
+        raise ValidationError(
+            {
+                "montant_proforma_fournisseur": (
+                    "Ce montant ne peut pas être réparti sur les échéances actuelles."
+                )
+            }
+        )
+    for item, amount in zip(installments, amounts):
+        if item.montant_prevu != amount:
+            item.montant_prevu = amount
+            item.save(update_fields=["montant_prevu", "date_updated"])
+
+
 def create_purchase_schedule(order):
     validate_condition(order.condition_achat, order.payment_total)
     if order.echeances_paiement.exists():
@@ -65,16 +147,9 @@ def create_purchase_schedule(order):
         amounts.append((advance, "Virement", "advance"))
     if advance < 100:
         amounts.append((100 - advance, method, trigger))
-    assigned = Decimal("0")
-    for index, (percentage, payment_method, event) in enumerate(amounts):
-        amount = (
-            order.payment_total - assigned
-            if index == len(amounts) - 1
-            else (order.payment_total * Decimal(percentage) / 100).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
-            )
-        )
-        assigned += amount
+    percentages = [percentage for percentage, _, _ in amounts]
+    totals = _split_purchase_total(order.payment_total, percentages)
+    for (percentage, payment_method, event), amount in zip(amounts, totals):
         if amount == 0:
             continue
         LogisticsPaymentInstallment.objects.create(
@@ -375,6 +450,7 @@ def workflow_summary(order):
         "prochaine_action": action,
         "preparation_possible": not reason,
         "raison_preparation": reason,
+        "proforma_total_editable": proforma_total_editable(order, items),
         "paiements": payments,
         "conditions": [
             {"value": key, "label": value[0]} for key, value in CONDITIONS.items()

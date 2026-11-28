@@ -351,3 +351,97 @@ def test_original_document_upload_rolls_back_files_after_storage_failure(purchas
             )
     assert not order.documents_originaux.exists()
     assert {file for file in tmp_path.rglob("*") if file.is_file()} == prior_files
+
+
+@pytest.mark.parametrize("with_title", [False, True])
+def test_approved_proforma_total_updates_only_unsubmitted_installments(
+    purchase_context, with_title,
+):
+    ctx = purchase_context
+    order = validated_dossier(
+        ctx, condition="advance30_documentary70", total="40121.80", with_title=with_title,
+    )
+    original_amounts = list(
+        order.echeances_paiement.order_by("pk").values_list("pk", "montant_prevu")
+    )
+    title_amount = order.montant_titre_importation
+    response = ctx.api.post(
+        reverse("logistique:logistique-purchase", args=[order.pk]),
+        {
+            "action": "demander_modification",
+            "etape": "proforma",
+            "remarque": "Le fournisseur a corrigé le total de la proforma.",
+            "modifications": json.dumps({
+                "action": "proforma",
+                "condition_achat": order.condition_achat,
+                "montant_proforma_fournisseur": "38888.89",
+                "incoterm": "CFR",
+            }),
+            "proforma_fournisseur_file": pdf("proforma-revisee.pdf"),
+        },
+        format="multipart",
+    )
+    assert response.status_code == 200, response.data
+    assert response.data["workflow"]["proforma_total_editable"] is True
+    assert response.data["montant_proforma_fournisseur"] == "40121.80"
+    changes = {change["field"]: change for change in response.data["change_requests"][0]["changes"]}
+    assert changes["montant_proforma_fournisseur"]["after"] == "38888.89"
+    assert "11666.67 EUR" in changes["echeancier_paiement"]["after"]
+    assert "27222.22 EUR" in changes["echeancier_paiement"]["after"]
+    assert list(order.echeances_paiement.order_by("pk").values_list("pk", "montant_prevu")) == original_amounts
+
+    approved = purchase_post(
+        ctx, order, "approuver_modification", client=authenticated(ctx.responsible),
+        demande_id=order.change_requests.get().pk,
+    )
+    assert approved.status_code == 200, approved.data
+    assert approved.data["montant_proforma_fournisseur"] == "38888.89"
+    assert approved.data["workflow"]["etape_courante"] == "titre"
+    assert [item["id"] for item in approved.data["echeancier_paiement"]] == [
+        pk for pk, _ in original_amounts
+    ]
+    assert [item["montant_prevu"] for item in approved.data["echeancier_paiement"]] == [
+        "11666.67", "27222.22",
+    ]
+    order.refresh_from_db()
+    assert order.montant_titre_importation == title_amount
+    assert order.proforma_fournisseur_file.name.endswith("/proforma-revisee.pdf")
+
+
+@pytest.mark.parametrize("schedule_change", ["payment_requested", "percentage"])
+def test_proforma_total_approval_rechecks_installments_during_review(
+    purchase_context, schedule_change,
+):
+    ctx = purchase_context
+    order = validated_dossier(ctx, condition="advance30_documentary70", total="40121.80")
+    proposed = purchase_post(
+        ctx, order, "demander_modification", etape="proforma",
+        remarque="Corriger le total fournisseur.",
+        modifications={
+            "action": "proforma", "condition_achat": order.condition_achat,
+            "montant_proforma_fournisseur": "38888.89",
+        },
+    )
+    assert proposed.status_code == 200, proposed.data
+    advance = order.echeances_paiement.get(declencheur="advance")
+    before = advance.montant_prevu
+    if schedule_change == "payment_requested":
+        advance.demandee_le = timezone.now()
+        advance.save(update_fields=["demandee_le"])
+        expected_error = "montant_proforma_fournisseur"
+    else:
+        advance.pourcentage = 20
+        advance.save(update_fields=["pourcentage"])
+        order.echeances_paiement.filter(declencheur="documentary").update(pourcentage=80)
+        expected_error = "modifications"
+    approved = purchase_post(
+        ctx, order, "approuver_modification", client=authenticated(ctx.responsible),
+        demande_id=order.change_requests.get().pk,
+    )
+    assert approved.status_code == 400
+    assert expected_error in approved.data["details"]
+    order.refresh_from_db()
+    advance.refresh_from_db()
+    assert str(order.montant_proforma_fournisseur) == "40121.80"
+    assert advance.montant_prevu == before
+    assert order.change_requests.get().statut == "pending"

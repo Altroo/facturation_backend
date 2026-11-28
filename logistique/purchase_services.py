@@ -38,6 +38,7 @@ from .purchase import (
     create_purchase_schedule,
     payment_blocker,
     preparation_blocker,
+    update_unsubmitted_purchase_total,
     validate_purchase_transition,
 )
 from .purchase_serializers import (
@@ -188,7 +189,8 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
                 order.fournisseur_record.marques.add(order.marque_id)
         order.save()
     elif action == "proforma":
-        if order.is_proforma_step_complete and not approval:
+        already_validated = order.is_proforma_step_complete
+        if already_validated and not approval:
             raise ValidationError(
                 {"proforma": "La proforma fournisseur est déjà validée."}
             )
@@ -216,7 +218,7 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
         values = serializer.validated_data.copy()
         decision = cast(str, values.pop("action"))
         lines: list[dict[str, Any]] | None = values.pop("lignes", None)
-        if approval and order.is_proforma_step_complete:
+        if approval and already_validated:
             if decision != "validate":
                 raise ValidationError(
                     {
@@ -226,7 +228,6 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
             if any(
                 values.get(field, getattr(order, field)) != getattr(order, field)
                 for field in (
-                    "montant_proforma_fournisseur",
                     "devise_proforma_fournisseur",
                     "condition_achat",
                 )
@@ -234,8 +235,7 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
                 raise ValidationError(
                     {
                         "proforma": (
-                            "Le montant, la devise et les conditions d’une proforma validée restent"
-                            " liés à son échéancier comptable."
+                            "La devise et les conditions d’achat restent liées à l’échéancier validé."
                         )
                     }
                 )
@@ -259,6 +259,11 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
                         }
                     )
                 lines = None
+            total = values.get(
+                "montant_proforma_fournisseur", order.montant_proforma_fournisseur
+            )
+            if total != order.montant_proforma_fournisseur:
+                update_unsubmitted_purchase_total(order, total)
         for field, value in values.items():
             setattr(order, field, value)
         order.devise = order.devise_proforma_fournisseur
@@ -300,11 +305,10 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
         if decision == "validate":
             order.proforma_validee_le = timezone.now()
             order.proforma_validee_par = request.user
-            create_purchase_schedule(order)
-            getattr(order, "_prefetched_objects_cache", {}).pop(
-                "echeances_paiement", None
-            )
-            activate_incoming(order)
+            if not already_validated:
+                create_purchase_schedule(order)
+                activate_incoming(order)
+            getattr(order, "_prefetched_objects_cache", {}).pop("echeances_paiement", None)
         order.save()
     elif action == "titre":
         allowed = LOGISTICS_IMPORT_TITLE_FIELDS - {
