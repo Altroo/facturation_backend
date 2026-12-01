@@ -126,10 +126,35 @@ def _append_original_documents(order, files, *, step, user, rollback_uploads):
     getattr(order, "_prefetched_objects_cache", {}).pop("documents_originaux", None)
 
 
-def _apply_validated_proforma_lines(order, lines):
+def _create_purchase_lines(order, lines):
+    created = []
+    # Keep the catalog defaults used for the preview stable through its snapshot.
+    article_ids = {line["article"] for line in lines}
+    articles = Article.objects.filter(company_id=order.company_id).select_for_update().order_by("pk").in_bulk(article_ids)
+    if articles.keys() != article_ids:
+        raise ValidationError({"lignes": "Un article a changé ou a été supprimé. Rechargez le dossier."})
+    for line in lines:
+        article = articles[line["article"]]
+        new_line = LogisticsOrderLine.objects.create(
+            commande=order,
+            article=article,
+            article_reference=article.reference,
+            designation=article.designation,
+            marque_name=str(article.marque) if article.marque_id else "",
+            quantity=line["quantity"],
+            prix_achat=line["prix_achat"],
+            devise_prix_achat=order.devise,
+            expected_emplacement_id=line.get("expected_emplacement")
+            or article.emplacement_id,
+        )
+        created.append(new_line)
+    return created
+
+
+def _apply_validated_proforma_lines(order, lines, removed_ids):
     existing = {line.pk: line for line in order.lignes.select_for_update().order_by("pk")}
     identifiers = [line.get("id") for line in lines]
-    if all(pk is None for pk in identifiers):
+    if removed_ids is None and all(pk is None for pk in identifiers):
         # Older clients resubmit every validated line without an ID. Accept a
         # round-trip, including repeated articles and changes in display order.
         saved = Counter(
@@ -153,13 +178,24 @@ def _apply_validated_proforma_lines(order, lines):
             {"lignes": "Rechargez le dossier pour corriger les quantités ou les prix des articles."}
         )
 
-    if set(identifiers) != existing.keys() or len(identifiers) != len(existing):
+    retained = [pk for pk in identifiers if pk is not None]
+    removed = set(removed_ids or ())
+    additions = [data for data in lines if "id" not in data]
+    if (
+        len(set(retained)) != len(retained)
+        or len(removed) != len(removed_ids or ())
+        or set(retained) & removed
+        or (set(retained) | removed) != existing.keys()
+        or (additions and removed_ids is None)
+    ):
         raise ValidationError(
-            {"lignes": "Corrigez les quantités ou les prix des lignes existantes. Les ajouts et retraits ne sont pas autorisés dans cette correction."}
+            {"lignes": "La liste des articles a changé ou contient une ligne inconnue. Rechargez le dossier avant de proposer la correction."}
         )
 
     changes = []
     for data in lines:
+        if "id" not in data:
+            continue
         line = existing[data["id"]]
         if (
             data["article"] != line.article_id
@@ -170,13 +206,15 @@ def _apply_validated_proforma_lines(order, lines):
             )
         if (line.quantity, line.prix_achat) != (data["quantity"], data["prix_achat"]):
             changes.append((line, data))
-    if not changes:
+    if not (changes or additions or removed):
         return
 
     installments = list(order.echeances_paiement.select_for_update().order_by("pk"))
-    if not proforma_lines_editable(order, installments):
+    if not proforma_lines_editable(order, installments) or (
+        removed and StockReceiptLine.objects.filter(logistics_line_id__in=removed).exists()
+    ):
         raise ValidationError(
-            {"lignes": "Un paiement ou une réception est déjà engagé. Les quantités et prix ne peuvent plus être corrigés ici."}
+            {"lignes": "Un paiement ou une réception est déjà engagé. Les articles ne peuvent plus être modifiés."}
         )
     purchase_cost = sum(
         (data["quantity"] * data["prix_achat"]).quantize(
@@ -192,6 +230,10 @@ def _apply_validated_proforma_lines(order, lines):
         raise ValidationError(
             {"lignes": "Le coût des articles dépasse le montant maximal autorisé."}
         )
+    if removed:
+        order.lignes.filter(pk__in=removed).delete()
+    if additions:
+        activate_incoming(order, lines=_create_purchase_lines(order, additions))
     for line, data in changes:
         line.quantity = data["quantity"]
         line.prix_achat = data["prix_achat"]
@@ -293,6 +335,9 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
         values = serializer.validated_data.copy()
         decision = cast(str, values.pop("action"))
         lines: list[dict[str, Any]] | None = values.pop("lignes", None)
+        removed_ids = values.pop("lignes_retirees", None)
+        if removed_ids and lines is None:
+            raise ValidationError({"lignes": "Renseignez les articles de la proforma corrigée."})
         if approval and already_validated:
             if decision != "validate":
                 raise ValidationError(
@@ -315,7 +360,7 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
                     }
                 )
             if lines is not None:
-                _apply_validated_proforma_lines(order, lines)
+                _apply_validated_proforma_lines(order, lines, removed_ids)
                 lines = None
             total = values.get(
                 "montant_proforma_fournisseur", order.montant_proforma_fournisseur
@@ -336,21 +381,7 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
                     }
                 )
             order.lignes.all().delete()
-            articles = Article.objects.in_bulk([line["article"] for line in lines])
-            for line in lines:
-                article = articles[line["article"]]
-                LogisticsOrderLine.objects.create(
-                    commande=order,
-                    article=article,
-                    article_reference=article.reference,
-                    designation=article.designation,
-                    marque_name=str(article.marque) if article.marque_id else "",
-                    quantity=line["quantity"],
-                    prix_achat=line["prix_achat"],
-                    devise_prix_achat=order.devise,
-                    expected_emplacement_id=line.get("expected_emplacement")
-                    or article.emplacement_id,
-                )
+            _create_purchase_lines(order, lines)
         getattr(order, "_prefetched_objects_cache", {}).pop("lignes", None)
         order.statut_proforma_conformite = {
             "control": "En contrôle",

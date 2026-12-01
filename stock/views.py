@@ -500,11 +500,11 @@ class StockReceiptListCreateView(StockAccessMixin, APIView):
         serializer = StockReceiptSerializer(
             data=request.data, context={"request": request}
         )
+        # Resolve and lock the dossier before validating its lines. A simultaneous
+        # proforma correction may remove a line before the receipt is created.
+        field = serializer.fields["logistics_order"]
+        field.queryset = field.queryset.filter(company=company).select_for_update()
         serializer.is_valid(raise_exception=True)
-        if serializer.validated_data["logistics_order"].company_id != company.id:
-            raise ValidationError(
-                {"logistics_order": "Le dossier appartient à une autre société."}
-            )
         receipt = serializer.save()
         return Response(
             StockReceiptSerializer(receipt).data, status=status.HTTP_201_CREATED

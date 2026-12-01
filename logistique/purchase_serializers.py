@@ -119,6 +119,7 @@ class PurchaseLineSerializer(serializers.Serializer):
 class PurchaseProformaSerializer(LogisticsSupplierProformaReviewSerializer):
     condition_achat = serializers.ChoiceField(choices=list(CONDITIONS), required=True)
     lignes = serializers.JSONField(required=False)
+    lignes_retirees = serializers.JSONField(required=False, write_only=True)
     origine_marchandise = serializers.CharField(
         required=False, allow_blank=True, max_length=255
     )
@@ -134,6 +135,9 @@ class PurchaseProformaSerializer(LogisticsSupplierProformaReviewSerializer):
     volume = serializers.DecimalField(
         required=False, max_digits=10, decimal_places=3, min_value=0
     )
+
+    def validate_lignes_retirees(self, value):
+        return serializers.ListField(child=serializers.IntegerField(min_value=1)).run_validation(value)
 
     def validate(self, attrs):
         order = self.context["order"]

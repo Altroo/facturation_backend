@@ -512,16 +512,17 @@ def sync_proforma_reservations(proforma, old_status, new_status):
             reservation.save()
 
 
-def activate_incoming(order):
+def activate_incoming(order, *, lines=None):
     if not stock_enabled(order.company):
         return
     if order.statut_global == "Annulé" or order.statut in INCOMING_EXCLUDED_STATUSES:
         return
     if order.is_supplier_purchase and not order.is_proforma_step_complete:
         return
-    lines = order.lignes.select_related("article", "article__emplacement").order_by(
-        "id"
-    )
+    if lines is None:
+        lines = order.lignes.select_related("article", "article__emplacement").order_by(
+            "id"
+        )
     missing = [
         line.article.reference
         for line in lines

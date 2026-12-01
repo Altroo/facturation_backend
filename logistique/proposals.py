@@ -12,6 +12,8 @@ from django.utils.datastructures import MultiValueDict
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
+from article.models import Article
+
 from .documents import (
     ORIGINAL_DOCUMENT_FILES,
     original_document_label,
@@ -179,8 +181,8 @@ def prepare_proposal(order, item, request, apply_action):
             raise ValidationError({amount_field: exc.detail}) from exc
         includes_schedule = proposed_total != order.montant_proforma_fournisseur
     lines = data.get("lignes")
-    include_line_ids = isinstance(lines, list) and any(
-        isinstance(line, dict) and "id" in line for line in lines
+    include_line_ids = "lignes_retirees" in data or (
+        isinstance(lines, list) and any(isinstance(line, dict) and "id" in line for line in lines)
     )
     item.original_data = state_for(
         order, initial_data, include_schedule=includes_schedule, include_line_ids=include_line_ids,
@@ -203,6 +205,10 @@ def prepare_proposal(order, item, request, apply_action):
         with transaction.atomic():
             preview_order = apply_action(order, preview, item)
             after = display_values(preview_order, data)
+            if data["action"] == "proforma" and order.is_supplier_purchase and "lignes_retirees" in data and isinstance(lines, list):
+                default_locations = _new_article_locations(order, lines)
+                if default_locations:
+                    item.original_data["emplacements_articles_ajoutes"] = default_locations
             for field in files:
                 if getattr(preview_order, field).name == original_paths[field]:
                     raise ValidationError(
@@ -283,18 +289,38 @@ def prepare_proposal(order, item, request, apply_action):
         raise
 
 
+def _new_article_locations(order, lines):
+    article_id = serializers.IntegerField(min_value=1)
+    added = [
+        (article_id.run_validation(line["article"]), line.get("expected_emplacement"))
+        for line in lines if "id" not in line
+    ]
+    defaults = {pk for pk, location in added if not location}
+    if not defaults:
+        return []
+    # Lock all added articles in the same order as line creation, including
+    # those with explicit locations, before checking mutable catalog defaults.
+    catalog = Article.objects.select_for_update().filter(
+        company_id=order.company_id, pk__in=[pk for pk, _ in added]
+    ).order_by("pk").values("pk", "emplacement_id")
+    return [article for article in catalog if article["pk"] in defaults]
+
+
 def apply_proposal(order, item, request, apply_action):
     data = dict(item.proposed_data)
     documents = list(item.files.order_by("pk"))
     current_data = {**data, **{document.field: None for document in documents}}
     if "proforma_fournisseur_file" in item.original_data:
         current_data.setdefault("proforma_fournisseur_file", None)
-    if state_for(
+    current = state_for(
         order,
         current_data,
         include_schedule="echeancier_paiement" in item.original_data,
         include_line_ids=any("id" in line for line in item.original_data.get("lignes", [])),
-    ) != item.original_data:
+    )
+    if "emplacements_articles_ajoutes" in item.original_data:
+        current["emplacements_articles_ajoutes"] = _new_article_locations(order, data["lignes"])
+    if current != item.original_data:
         raise ValidationError(
             {
                 "modifications": "Des valeurs ont changé depuis cette proposition. Refusez-la et demandez une nouvelle proposition."

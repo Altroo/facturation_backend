@@ -11,6 +11,7 @@ from django.urls import reverse
 from django.utils import timezone
 from reportlab.pdfgen import canvas
 
+from article.models import Article
 from logistique.models import LogisticsOrder, LogisticsOriginalDocument
 from logistique.supplier_proforma import parse_supplier_proforma
 from logistique.tests.helpers import authenticated, purchase_post, validated_dossier
@@ -544,3 +545,70 @@ def test_proforma_line_cost_overflow_returns_validation_error(purchase_context):
     assert response.status_code == 400
     assert "montant maximal" in str(response.data["details"]["lignes"])
     assert not order.change_requests.exists()
+
+
+@pytest.mark.parametrize("during_review", ["accept", "reject", "payment", "receipt", "line_added", "catalog_location"])
+def test_propose_article_addition_and_removal(purchase_context, during_review):
+    ctx = purchase_context
+    order = validated_dossier(ctx)
+    old = order.lignes.get()
+    replacement = Article.objects.create(
+        company=ctx.company, reference="BIDET-BC", designation="Mitigeur cuivre",
+        emplacement=ctx.location, marque=ctx.brand, prix_achat=209, prix_vente=300,
+    )
+    data = {
+        "action": "proforma", "condition_achat": order.condition_achat,
+        "lignes_retirees": [old.pk],
+        "lignes": [{"article": replacement.pk, "quantity": "2", "prix_achat": "209.00"}],
+    }
+    proposed = purchase_post(ctx, order, "demander_modification", etape="proforma",
+                            remarque="Remplacer la référence erronée.", modifications=data)
+    assert proposed.status_code == 200, proposed.data
+    proposal = order.change_requests.get()
+    assert order.lignes.get().pk == old.pk
+    change = next(row for row in proposal.changes if row["field"] == "lignes")
+    assert old.article_reference in change["before"] and replacement.reference in change["after"]
+    assert proposed.data["change_requests"][0]["totaux_proposes"]["articles"] == "418.00"
+    if during_review == "payment":
+        order.echeances_paiement.update(demandee_le=timezone.now())
+    elif during_review == "receipt":
+        StockReceipt.objects.create(company=ctx.company, logistics_order=order, created_by=ctx.creator)
+    elif during_review == "line_added":
+        order.lignes.create(article=ctx.article, quantity=1, prix_achat=10)
+    elif during_review == "catalog_location":
+        replacement.emplacement = None
+        replacement.save(update_fields=["emplacement"])
+    decision = "refuser_modification" if during_review == "reject" else "approuver_modification"
+    result = purchase_post(ctx, order, decision, client=authenticated(ctx.responsible), demande_id=proposal.pk)
+    if during_review == "accept":
+        assert result.status_code == 200, result.data
+        new = order.lignes.get()
+        assert new.article_id == replacement.pk and new.pk != old.pk
+        assert new.expected_emplacement_id == ctx.location.pk
+        assert new.article_reference == replacement.reference and new.designation == replacement.designation
+        assert new.total_achat == Decimal("418.00") and result.data["cout_achat"] == "418.00"
+    else:
+        assert result.status_code == (200 if during_review == "reject" else 400), result.data
+        assert order.lignes.filter(pk=old.pk).exists() and not order.lignes.filter(article=replacement).exists()
+
+
+def test_add_article_retains_existing_row_and_rejects_implicit_deletion(purchase_context):
+    ctx = purchase_context
+    order = validated_dossier(ctx)
+    old = order.lignes.get()
+    new = {"article": ctx.article.pk, "quantity": "2", "prix_achat": "209"}
+    retained = {"id": old.pk, "article": old.article_id, "quantity": str(old.quantity), "prix_achat": str(old.prix_achat)}
+    def propose(lines, removed):
+        return purchase_post(ctx, order, "demander_modification", etape="proforma", remarque="Ajouter un article.",
+            modifications={"action": "proforma", "condition_achat": order.condition_achat,
+                           "lignes": lines, "lignes_retirees": removed})
+    for lines, removals in [([new], []), ([retained, new], [old.pk]), ([retained, retained], []),
+                            ([new], [old.pk + 9999]), ([new], [old.pk, old.pk]), ([], [old.pk])]:
+        assert propose(lines, removals).status_code == 400
+        assert not order.change_requests.exists()
+    result = propose([retained, new], [])
+    assert result.status_code == 200, result.data
+    result = purchase_post(ctx, order, "approuver_modification", client=authenticated(ctx.responsible),
+                           demande_id=order.change_requests.get().pk)
+    assert result.status_code == 200, result.data
+    assert order.lignes.count() == 2 and order.lignes.filter(pk=old.pk).exists()
