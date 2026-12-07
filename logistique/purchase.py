@@ -6,7 +6,6 @@ from rest_framework.exceptions import ValidationError
 
 from .documents import ORIGINAL_DOCUMENT_FILES
 from .historical import historical_steps
-from .models import LogisticsPaymentInstallment
 
 CONDITIONS = {
     "documentary100": (
@@ -108,6 +107,25 @@ def proforma_total_editable(order, installments):
     )
 
 
+def proforma_condition_editable(order, installments):
+    # Older schedules omit zero-cent legs. Their stored percentages may not
+    # add up to 100, but their unpaid amounts must still cover the proforma.
+    return (
+        bool(installments) and _payments_unsubmitted(order, installments)
+        and all(item.devise == order.devise_proforma_fournisseur for item in installments)
+        and sum(item.montant_prevu for item in installments) == order.montant_proforma_fournisseur
+        and not order.demande_paiement_envoyee_le
+        and not order.paiement_valide_le
+        and not order.montant_paiement
+        and not order.swift_file
+        and not any(
+            item.date_echeance or item.banque or item.commentaire
+            or item.preuve_envoyee_fournisseur_le or item.reception_confirmee_le
+            for item in installments
+        )
+    )
+
+
 def proforma_lines_editable(order, installments):
     return (
         proforma_total_editable(order, installments)
@@ -147,29 +165,58 @@ def update_unsubmitted_purchase_total(order, total):
             item.save(update_fields=["montant_prevu", "date_updated"])
 
 
-def create_purchase_schedule(order):
-    validate_condition(order.condition_achat, order.payment_total)
-    if order.echeances_paiement.exists():
-        return
-    _, advance, method, trigger = CONDITIONS[order.condition_achat]
-    amounts = []
+def _purchase_schedule_rows(condition, total):
+    validate_condition(condition, total)
+    _, advance, method, trigger = CONDITIONS[condition]
+    legs = []
     if advance:
-        amounts.append((advance, "Virement", "advance"))
+        legs.append((advance, "Virement", "advance"))
     if advance < 100:
-        amounts.append((100 - advance, method, trigger))
-    percentages = [percentage for percentage, _, _ in amounts]
-    totals = _split_purchase_total(order.payment_total, percentages)
-    for (percentage, payment_method, event), amount in zip(amounts, totals):
-        if amount == 0:
+        legs.append((100 - advance, method, trigger))
+    amounts = _split_purchase_total(total, [percentage for percentage, _, _ in legs])
+    return list(zip(legs, amounts))
+
+
+def _save_planned_installments(order, rows, existing=()):
+    # An open payment form refers to an installment by ID. Reusing the ID
+    # is safe only when both the terms and the amount still match.
+    ids_by_terms = {
+        (item.pourcentage, item.methode_paiement, item.declencheur, item.montant_prevu): item.pk
+        for item in existing
+    }
+    retained = set()
+    for (percentage, method, trigger), amount in rows:
+        if not amount:
             continue
-        LogisticsPaymentInstallment.objects.create(
-            commande=order,
-            pourcentage=percentage,
-            montant_prevu=amount,
-            devise=order.devise_proforma_fournisseur,
-            methode_paiement=payment_method,
-            declencheur=event,
-        )
+        pk = ids_by_terms.get((percentage, method, trigger, amount))
+        if pk is not None:
+            retained.add(pk)
+        else:
+            order.echeances_paiement.create(
+                pourcentage=percentage, montant_prevu=amount, devise=order.devise_proforma_fournisseur,
+                methode_paiement=method, declencheur=trigger,
+            )
+    obsolete = [item.pk for item in existing if item.pk not in retained]
+    if obsolete:
+        order.echeances_paiement.filter(pk__in=obsolete).delete()
+
+
+def create_purchase_schedule(order):
+    rows = _purchase_schedule_rows(order.condition_achat, order.payment_total)
+    if not order.echeances_paiement.exists():
+        _save_planned_installments(order, rows)
+
+
+def revise_purchase_condition(order, condition, total):
+    installments = list(order.echeances_paiement.select_for_update().order_by("pk"))
+    if not proforma_condition_editable(order, installments):
+        raise ValidationError({
+            "condition_achat": "Les conditions d’achat sont verrouillées pour cet échéancier déjà renseigné ou engagé."
+        })
+    rows = _purchase_schedule_rows(condition, total)
+    if any(amount <= 0 for _, amount in rows):
+        raise ValidationError({"condition_achat": "Ce montant ne peut pas être réparti selon ces conditions d’achat."})
+    _save_planned_installments(order, rows, installments)
 
 
 def receipt_complete(order):
@@ -461,6 +508,7 @@ def workflow_summary(order):
         "preparation_possible": not reason,
         "raison_preparation": reason,
         "proforma_total_editable": proforma_total_editable(order, items),
+        "proforma_condition_editable": proforma_condition_editable(order, items),
         "proforma_lines_editable": (
             order.is_proforma_step_complete and proforma_lines_editable(order, items)
         ),

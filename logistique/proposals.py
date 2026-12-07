@@ -96,10 +96,12 @@ def state_for(order, data, *, include_schedule=False, include_line_ids=False):
 
 def display_values(order, data):
     values = business_snapshot(order, include_lines="lignes" in data)
-    if data.get("action") == "proforma" and "montant_proforma_fournisseur" in data:
+    if data.get("action") == "proforma" and ("montant_proforma_fournisseur" in data or "condition_achat" in data):
+        triggers = {"advance": "Avance", "scheduled": "Paiement à échéance", "documentary": "Remise documentaire",
+                    "shipment": "Après expédition", "receipt": "À la réception"}
         values["echeancier_paiement"] = "\n".join(
-            f"{'Avance' if item.declencheur == 'advance' else 'Paiement'} "
-            f"{item.pourcentage:.0f} % : {item.montant_prevu:.2f} {item.devise}"
+            f"{triggers.get(item.declencheur, 'Paiement')} "
+            f"{item.pourcentage:.0f} % : {item.montant_prevu:.2f} {item.devise} · {item.methode_paiement}"
             for item in order.echeances_paiement.order_by("pk")
         )
     if not order.is_supplier_purchase:
@@ -172,14 +174,17 @@ def prepare_proposal(order, item, request, apply_action):
     if data["action"] == "proforma":
         initial_data.setdefault("proforma_fournisseur_file", None)
     amount_field = "montant_proforma_fournisseur"
-    includes_schedule = False
+    includes_schedule = (
+        data["action"] == "proforma" and order.is_proforma_step_complete
+        and data.get("condition_achat", order.condition_achat) != order.condition_achat
+    )
     if data["action"] == "proforma" and order.is_proforma_step_complete and amount_field in data:
         try:
             field = LogisticsSupplierProformaReviewSerializer().fields[amount_field]
             proposed_total = field.run_validation(data[amount_field])
         except ValidationError as exc:
             raise ValidationError({amount_field: exc.detail}) from exc
-        includes_schedule = proposed_total != order.montant_proforma_fournisseur
+        includes_schedule = includes_schedule or proposed_total != order.montant_proforma_fournisseur
     lines = data.get("lignes")
     include_line_ids = "lignes_retirees" in data or (
         isinstance(lines, list) and any(isinstance(line, dict) and "id" in line for line in lines)

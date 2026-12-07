@@ -612,3 +612,90 @@ def test_add_article_retains_existing_row_and_rejects_implicit_deletion(purchase
                            demande_id=order.change_requests.get().pk)
     assert result.status_code == 200, result.data
     assert order.lignes.count() == 2 and order.lignes.filter(pk=old.pk).exists()
+
+
+@pytest.mark.parametrize(("condition", "expected"), [
+    ("advance100", [(100, "Virement", "advance", "6135.21")]),
+    ("documentary100", [(100, "Remise documentaire", "documentary", "6135.21")]),
+    ("shipment100", [(100, "Virement", "shipment", "6135.21")]),
+    ("receipt100", [(100, "Virement", "receipt", "6135.21")]),
+    ("advance30_lc70", [(30, "Virement", "advance", "1840.56"), (70, "LC", "scheduled", "4294.65")]),
+    ("advance30_documentary70", [(30, "Virement", "advance", "1840.56"), (70, "Remise documentaire", "documentary", "4294.65")]),
+    ("advance30_transfer70", [(30, "Virement", "advance", "1840.56"), (70, "Virement", "scheduled", "4294.65")]),
+])
+def test_correct_purchase_condition_through_approval(purchase_context, condition, expected):
+    ctx = purchase_context
+    original = "advance30_transfer70" if condition != "advance30_transfer70" else "advance100"
+    order = validated_dossier(ctx, condition=original, total="6135.21")
+    before = list(order.echeances_paiement.order_by("pk").values_list("pk", "declencheur"))
+    result = purchase_post(ctx, order, "demander_modification", etape="proforma", remarque="Nouvelles conditions.",
+                           modifications={"action": "proforma", "condition_achat": condition})
+    assert result.status_code == 200, result.data
+    assert result.data["condition_achat"] == original
+    assert result.data["workflow"]["proforma_condition_editable"] is True
+    assert list(order.echeances_paiement.order_by("pk").values_list("pk", "declencheur")) == before
+    item = order.change_requests.get()
+    assert {row["field"] for row in item.changes} >= {"condition_achat", "echeancier_paiement"}
+    result = purchase_post(ctx, order, "approuver_modification", client=authenticated(ctx.responsible), demande_id=item.pk)
+    assert result.status_code == 200, result.data
+    order.refresh_from_db()
+    assert order.condition_achat == condition
+    assert [(x.pourcentage, x.methode_paiement, x.declencheur, str(x.montant_prevu))
+            for x in order.echeances_paiement.order_by("pk")] == expected
+    if original.startswith("advance30") and condition.startswith("advance30"):
+        assert order.echeances_paiement.get(declencheur="advance").pk == before[0][0]
+
+
+@pytest.mark.parametrize("intervention", ["none", "payment", "due_date", "reject"])
+def test_recheck_purchase_condition_and_total_at_decision(purchase_context, intervention):
+    ctx = purchase_context
+    order = validated_dossier(ctx, condition="advance100", total="100.00")
+    old = order.echeances_paiement.get()
+    data = {"action": "proforma", "condition_achat": "advance30_lc70", "montant_proforma_fournisseur": "100.05"}
+    result = purchase_post(ctx, order, "demander_modification", etape="proforma", remarque="Nouvel accord.", modifications=data)
+    assert result.status_code == 200, result.data
+    if intervention == "payment":
+        order.echeances_paiement.update(demandee_le=timezone.now())
+    if intervention == "due_date":
+        order.echeances_paiement.update(date_echeance=timezone.localdate())
+    action = "refuser_modification" if intervention == "reject" else "approuver_modification"
+    result = purchase_post(ctx, order, action, client=authenticated(ctx.responsible), demande_id=order.change_requests.get().pk)
+    order.refresh_from_db()
+    if intervention == "none":
+        assert result.status_code == 200, result.data
+        assert [row.montant_prevu for row in order.echeances_paiement.order_by("pk")] == [Decimal("30.02"), Decimal("70.03")]
+        assert order.methode_paiement == "LC" and order.avance_pourcentage == 30
+    else:
+        assert result.status_code == (200 if intervention == "reject" else 400), result.data
+        assert order.condition_achat == "advance100" and order.montant_proforma_fournisseur == 100
+        assert order.echeances_paiement.get().pk == old.pk
+
+
+def test_new_terms_and_amount_invalidate_open_payment_forms(purchase_context):
+    ctx = purchase_context
+    order = validated_dossier(ctx, condition="advance30_documentary70", total="100.00")
+    old_ids = set(order.echeances_paiement.values_list("pk", flat=True))
+    result = purchase_post(ctx, order, "demander_modification", etape="proforma", remarque="Montant et échéancier révisés.",
+                           modifications={"action": "proforma", "condition_achat": "advance30_lc70",
+                                          "montant_proforma_fournisseur": "200.00"})
+    assert result.status_code == 200, result.data
+    result = purchase_post(ctx, order, "approuver_modification", client=authenticated(ctx.responsible),
+                           demande_id=order.change_requests.get().pk)
+    assert result.status_code == 200, result.data
+    assert not order.echeances_paiement.filter(pk__in=old_ids).exists()
+    assert order.echeances_paiement.get(declencheur="advance").montant_prevu == 60
+
+
+def test_legacy_rounded_schedule_can_move_to_a_single_installment(purchase_context):
+    ctx = purchase_context
+    order = validated_dossier(ctx, condition="advance30_documentary70", total="0.01")
+    assert order.echeances_paiement.get().pourcentage == 70
+    result = purchase_post(ctx, order, "demander_modification", etape="proforma", remarque="Paiement à la réception.",
+                           modifications={"action": "proforma", "condition_achat": "receipt100"})
+    assert result.status_code == 200, result.data
+    assert result.data["workflow"]["proforma_condition_editable"] is True
+    result = purchase_post(ctx, order, "approuver_modification", client=authenticated(ctx.responsible),
+                           demande_id=order.change_requests.get().pk)
+    assert result.status_code == 200, result.data
+    installment = order.echeances_paiement.get()
+    assert (installment.pourcentage, installment.montant_prevu) == (100, Decimal("0.01"))

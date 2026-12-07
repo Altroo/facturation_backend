@@ -41,6 +41,7 @@ from .purchase import (
     payment_blocker,
     preparation_blocker,
     proforma_lines_editable,
+    revise_purchase_condition,
     update_unsubmitted_purchase_total,
     validate_purchase_transition,
 )
@@ -345,27 +346,17 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
                         "decision": "Une correction doit conserver la validation de la proforma."
                     }
                 )
-            if any(
-                values.get(field, getattr(order, field)) != getattr(order, field)
-                for field in (
-                    "devise_proforma_fournisseur",
-                    "condition_achat",
-                )
-            ):
-                raise ValidationError(
-                    {
-                        "proforma": (
-                            "La devise et les conditions d’achat restent liées à l’échéancier validé."
-                        )
-                    }
-                )
+            if values.get("devise_proforma_fournisseur", order.devise_proforma_fournisseur) != order.devise_proforma_fournisseur:
+                raise ValidationError({"proforma": "La devise reste liée à l’échéancier validé."})
             if lines is not None:
                 _apply_validated_proforma_lines(order, lines, removed_ids)
                 lines = None
             total = values.get(
                 "montant_proforma_fournisseur", order.montant_proforma_fournisseur
             )
-            if total != order.montant_proforma_fournisseur:
+            if values["condition_achat"] != order.condition_achat:
+                revise_purchase_condition(order, values["condition_achat"], total)
+            elif total != order.montant_proforma_fournisseur:
                 update_unsubmitted_purchase_total(order, total)
         for field, value in values.items():
             setattr(order, field, value)
