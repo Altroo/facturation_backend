@@ -133,6 +133,7 @@ def operation_status_description(resource, adapter):
         "theft": "Theft",
         "breakage": "Breakage",
         "loss": "Loss",
+        "customs_hold": "Held at customs",
         "other_out": "Other stock withdrawal",
         "receipt": "Receipt",
         "delivery": "Delivery",

@@ -88,8 +88,15 @@ class StockMovement(models.Model):
     TYPE_THEFT = "theft"
     TYPE_BREAKAGE = "breakage"
     TYPE_LOSS = "loss"
+    TYPE_CUSTOMS_HOLD = "customs_hold"
     TYPE_OTHER_OUT = "other_out"
-    MANUAL_OUT_TYPES = (TYPE_THEFT, TYPE_BREAKAGE, TYPE_LOSS, TYPE_OTHER_OUT)
+    MANUAL_OUT_TYPES = (
+        TYPE_THEFT,
+        TYPE_BREAKAGE,
+        TYPE_LOSS,
+        TYPE_CUSTOMS_HOLD,
+        TYPE_OTHER_OUT,
+    )
     TYPE_RECEIPT = "receipt"
     TYPE_DELIVERY = "delivery"
     TYPE_INVENTORY = "inventory"
@@ -100,6 +107,7 @@ class StockMovement(models.Model):
         (TYPE_THEFT, _("Vol")),
         (TYPE_BREAKAGE, _("Casse")),
         (TYPE_LOSS, _("Perte")),
+        (TYPE_CUSTOMS_HOLD, _("Bloqué en douane")),
         (TYPE_OTHER_OUT, _("Autre sortie")),
         (TYPE_RECEIPT, _("Réception")),
         (TYPE_DELIVERY, _("Livraison")),

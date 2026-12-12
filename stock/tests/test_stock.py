@@ -425,6 +425,7 @@ def stock_adjustment(stock_context: StockContext):
         ("theft", "Vol"),
         ("breakage", "Casse"),
         ("loss", "Perte"),
+        ("customs_hold", "Bloqué en douane"),
         ("other_out", "Autre sortie"),
     ],
 )
@@ -456,7 +457,13 @@ def test_manual_stock_out_deducts_once_and_is_filterable(
 
 @pytest.mark.parametrize(
     ("movement_type", "quantity"),
-    [("theft", "4.001"), ("loss", "0"), ("receipt", "2"), ("delivery", "-1")],
+    [
+        ("theft", "4.001"),
+        ("customs_hold", "5"),
+        ("loss", "0"),
+        ("receipt", "2"),
+        ("delivery", "-1"),
+    ],
 )
 def test_invalid_manual_movement_leaves_stock_intact(
     stock_context: StockContext, stock_adjustment, movement_type, quantity
