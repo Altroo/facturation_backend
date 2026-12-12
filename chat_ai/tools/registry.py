@@ -130,6 +130,10 @@ def operation_status_description(resource, adapter):
     english = {
         "opening": "Opening stock",
         "adjustment": "Adjustment",
+        "theft": "Theft",
+        "breakage": "Breakage",
+        "loss": "Loss",
+        "other_out": "Other stock withdrawal",
         "receipt": "Receipt",
         "delivery": "Delivery",
         "inventory": "Inventory",

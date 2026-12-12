@@ -85,6 +85,11 @@ class StockReservation(models.Model):
 class StockMovement(models.Model):
     TYPE_OPENING = "opening"
     TYPE_ADJUSTMENT = "adjustment"
+    TYPE_THEFT = "theft"
+    TYPE_BREAKAGE = "breakage"
+    TYPE_LOSS = "loss"
+    TYPE_OTHER_OUT = "other_out"
+    MANUAL_OUT_TYPES = (TYPE_THEFT, TYPE_BREAKAGE, TYPE_LOSS, TYPE_OTHER_OUT)
     TYPE_RECEIPT = "receipt"
     TYPE_DELIVERY = "delivery"
     TYPE_INVENTORY = "inventory"
@@ -92,6 +97,10 @@ class StockMovement(models.Model):
     TYPE_CHOICES = [
         (TYPE_OPENING, _("Stock initial")),
         (TYPE_ADJUSTMENT, _("Ajustement")),
+        (TYPE_THEFT, _("Vol")),
+        (TYPE_BREAKAGE, _("Casse")),
+        (TYPE_LOSS, _("Perte")),
+        (TYPE_OTHER_OUT, _("Autre sortie")),
         (TYPE_RECEIPT, _("Réception")),
         (TYPE_DELIVERY, _("Livraison")),
         (TYPE_INVENTORY, _("Inventaire")),

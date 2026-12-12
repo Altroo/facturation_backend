@@ -131,7 +131,11 @@ class StockAdjustmentSerializer(serializers.Serializer):
     emplacement = serializers.PrimaryKeyRelatedField(queryset=Emplacement.objects.all())
     quantity = serializers.DecimalField(max_digits=12, decimal_places=3)
     movement_type = serializers.ChoiceField(
-        choices=(StockMovement.TYPE_OPENING, StockMovement.TYPE_ADJUSTMENT),
+        choices=(
+            StockMovement.TYPE_OPENING,
+            StockMovement.TYPE_ADJUSTMENT,
+            *StockMovement.MANUAL_OUT_TYPES,
+        ),
         default=StockMovement.TYPE_ADJUSTMENT,
     )
     reason = serializers.CharField(max_length=1000, allow_blank=False)

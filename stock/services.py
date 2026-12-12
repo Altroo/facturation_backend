@@ -372,6 +372,8 @@ def post_movement(
     quantity = Decimal(str(quantity))
     if quantity == ZERO:
         return None
+    if movement_type in StockMovement.MANUAL_OUT_TYPES:
+        quantity = -abs(quantity)
     if idempotency_key:
         existing = StockMovement.objects.filter(idempotency_key=idempotency_key).first()
         if existing:

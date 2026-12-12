@@ -403,6 +403,74 @@ def test_stock_api_is_visible_to_members_but_adjustments_require_caissier(
     assert response.status_code == 201
 
 
+@pytest.fixture
+def stock_adjustment(stock_context: StockContext):
+    role, _ = Role.objects.get_or_create(name="Caissier")
+    Membership.objects.create(
+        user=stock_context["user"], company=stock_context["company"], role=role
+    )
+    client = APIClient()
+    client.force_authenticate(stock_context["user"])
+    return client, {
+        "company_id": stock_context["company"].pk,
+        "article": stock_context["article"].pk,
+        "emplacement": stock_context["emplacement"].pk,
+        "reason": "Incident au dépôt",
+    }
+
+
+@pytest.mark.parametrize(
+    ("movement_type", "label"),
+    [
+        ("theft", "Vol"),
+        ("breakage", "Casse"),
+        ("loss", "Perte"),
+        ("other_out", "Autre sortie"),
+    ],
+)
+@pytest.mark.parametrize("quantity", ["1.250", "-1.250"])
+def test_manual_stock_out_deducts_once_and_is_filterable(
+    stock_context: StockContext, stock_adjustment, movement_type, label, quantity
+):
+    client, payload = stock_adjustment
+    payload.update(movement_type=movement_type, quantity=quantity)
+    response = client.post("/api/stock/adjustments/", payload, format="json")
+    assert response.status_code == 201
+    balance = stock_context["balance"]
+    balance.refresh_from_db()
+    assert balance.physical_quantity == Decimal("2.750")
+    movement = balance.movements.get()
+    assert movement.quantity == Decimal("-1.250")
+    assert movement.balance_after == balance.physical_quantity
+    assert movement.movement_type == movement_type
+    assert movement.actor == stock_context["user"]
+    assert movement.note == payload["reason"]
+    assert response.data["movement_type_display"] == label
+    history = client.get(
+        "/api/stock/movements/",
+        {"company_id": payload["company_id"], "movement_types": movement_type},
+    )
+    assert history.status_code == 200
+    assert [row["id"] for row in history.data["results"]] == [movement.pk]
+
+
+@pytest.mark.parametrize(
+    ("movement_type", "quantity"),
+    [("theft", "4.001"), ("loss", "0"), ("receipt", "2"), ("delivery", "-1")],
+)
+def test_invalid_manual_movement_leaves_stock_intact(
+    stock_context: StockContext, stock_adjustment, movement_type, quantity
+):
+    client, payload = stock_adjustment
+    payload.update(movement_type=movement_type, quantity=quantity)
+    response = client.post("/api/stock/adjustments/", payload, format="json")
+    assert response.status_code == 400
+    balance = stock_context["balance"]
+    balance.refresh_from_db()
+    assert balance.physical_quantity == Decimal("4.000")
+    assert not balance.movements.exists()
+
+
 def test_low_stock_notifications_respect_role_and_user_preference(
     stock_context: StockContext,
 ):
