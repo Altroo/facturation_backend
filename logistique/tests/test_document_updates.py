@@ -13,6 +13,7 @@ from reportlab.pdfgen import canvas
 
 from article.models import Article
 from logistique.models import LogisticsOrder, LogisticsOriginalDocument
+from logistique.stats import get_logistics_stats
 from logistique.supplier_proforma import parse_supplier_proforma
 from logistique.tests.helpers import authenticated, purchase_post, validated_dossier
 from stock.models import StockReceipt
@@ -205,6 +206,104 @@ def originals():
     ]
 
 
+def test_transit_appends_both_groups_and_numbers_existing_files(purchase_context):
+    ctx = purchase_context
+    order = transit_dossier(ctx)
+    order.justificatifs_file = SimpleUploadedFile("old.pdf", b"%PDF-old", content_type="application/pdf")
+    order.save()
+    endpoint = reverse("logistique:logistique-purchase", args=[order.pk])
+    data = {"action": "progression", "etape": "transit", "statut": "Transit"}
+    for n in (1, 2):
+        result = ctx.api.post(endpoint, {
+            **data, "justificatifs_files": originals(), "documents_originaux_files": originals(),
+        }, format="multipart")
+        assert result.status_code == 200, result.data
+        assert order.justificatifs.count() == order.documents_originaux.count() == 2 * n
+    response = ctx.api.get(reverse("logistique:logistique-detail", args=[order.pk]))
+    docs = [d for d in response.data["documents"] if d.get("libelle")]
+    assert len({doc["url"] for doc in docs}) == 10
+    for label, old in (("Document original", "ancien.pdf"), ("Justificatif", "old.pdf")):
+        group = [d for d in docs if d.get("libelle", "").startswith(label)]
+        assert [d["libelle"] for d in group] == [f"{label}_{i}" for i in range(1, 6)]
+        assert [d["nom"] for d in group] == [old] + ["packing-list.pdf", "certificat.pdf"] * 2
+    order.statut = "Clôture"
+    order.save()
+    closed = ctx.api.get(reverse("logistique:logistique-detail", args=[order.pk]))
+    assert {d["url"] for d in closed.data["documents"] if d.get("libelle")} == {d["url"] for d in docs}
+
+
+def test_mixed_proposal_preserves_both_groups_and_existing_proof(purchase_context):
+    ctx = purchase_context
+    order = transit_dossier(ctx)
+    order.justificatifs.create(etape="expedition", file=originals()[0])
+    result = ctx.api.post(reverse("logistique:logistique-purchase", args=[order.pk]), {
+        "action": "demander_modification", "etape": "expedition", "remarque": "Compléter les pièces.",
+        "modifications": json.dumps({"action": "progression"}),
+        "documents_originaux_files": originals(), "justificatifs_files": originals(),
+    }, format="multipart")
+    assert result.status_code == 200, result.data
+    assert order.justificatifs.count() == 1 and not order.documents_originaux.exists()
+    changes = result.data["change_requests"][0]["changes"]
+    assert [c["label"] for c in changes] == [
+        "Document original_2", "Document original_3", "Justificatif_2", "Justificatif_3",
+    ]
+    assert len({c["file_url"] for c in changes}) == 4
+    approved = purchase_post(
+        ctx, order, "approuver_modification", client=authenticated(ctx.responsible),
+        demande_id=order.change_requests.get().pk,
+    )
+    assert approved.status_code == 200, approved.data
+    docs = [d for d in approved.data["documents"] if d["etape"] == "expedition"]
+    assert len({d["url"] for d in docs}) == 6
+    assert {d["libelle"] for d in docs} == {
+        "Document original_1", "Justificatif_1", *(c["label"] for c in changes),
+    }
+    assert order.justificatifs.filter(etape="expedition").count() == 3
+    assert order.documents_originaux.filter(etape="expedition").count() == 2
+
+
+def test_invalid_supporting_document_rejects_whole_batch(purchase_context):
+    ctx = purchase_context
+    order = transit_dossier(ctx)
+    endpoint = reverse("logistique:logistique-purchase", args=[order.pk])
+    invalid = SimpleUploadedFile("bad.exe", b"bad", content_type="application/octet-stream")
+    for payload in [
+        {"etape": "production", "justificatifs_files": originals()},
+        {"etape": "transit", "documents_originaux_files": originals(), "justificatifs_files": [*originals(), invalid]},
+    ]:
+        result = ctx.api.post(endpoint, {"action": "progression", **payload}, format="multipart")
+        assert result.status_code == 400, result.data
+        assert not order.justificatifs.exists() and not order.documents_originaux.exists()
+
+
+def test_historical_current_step_supports_multiple_proofs(purchase_context):
+    ctx = purchase_context
+    order = LogisticsOrder.objects.create(
+        company=ctx.company, numero_commande="HIST-DOCS", workflow_version=1, responsable=ctx.responsible,
+    )
+    endpoint = reverse("logistique:logistique-detail", args=[order.pk])
+    result = ctx.api.put(endpoint, {"etape": "dossier", "justificatifs_files": originals()}, format="multipart")
+    assert result.status_code == 200, result.data
+    assert [(d["etape"], d["libelle"]) for d in result.data["documents"]] == [
+        ("dossier", "Justificatif_1"), ("dossier", "Justificatif_2"),
+    ]
+
+
+def test_only_originals_clear_missing_document_count(purchase_context):
+    ctx = purchase_context
+    order = transit_dossier(ctx)
+    order.documents_originaux_file = None
+    order.save()
+    endpoint = reverse("logistique:logistique-purchase", args=[order.pk])
+    for field, expected in (("justificatifs_files", 1), ("documents_originaux_files", 0)):
+        result = ctx.api.post(
+            endpoint, {"action": "progression", "etape": "transit", field: originals()},
+            format="multipart",
+        )
+        assert result.status_code == 200, result.data
+        assert get_logistics_stats(ctx.company.pk)["documents_non_recus"] == expected
+
+
 def test_transit_keeps_all_original_documents_and_the_old_attachment(purchase_context):
     ctx = purchase_context
     order = transit_dossier(ctx)
@@ -299,8 +398,8 @@ def test_expedition_correction_appends_all_originals_to_the_right_step(
     item = order.change_requests.get()
     proposed = response.data["change_requests"][0]["changes"]
     assert [(change["label"], change["after"]) for change in proposed] == [
-        ("Document original 1", "packing-list.pdf"),
-        ("Document original 2", "certificat.pdf"),
+        ("Document original_2", "packing-list.pdf"),
+        ("Document original_3", "certificat.pdf"),
     ]
     assert len({change["file_url"] for change in proposed}) == 2
 
@@ -313,9 +412,9 @@ def test_expedition_correction_appends_all_originals_to_the_right_step(
     assert approved.data["statut"] == "Transit"
     documents = [d for d in approved.data["documents"] if d["etape"] == "expedition"]
     assert [(document["libelle"], document["nom"]) for document in documents] == [
-        ("Document original 1", "ancien.pdf"),
-        ("Document original 2", "packing-list.pdf"),
-        ("Document original 3", "certificat.pdf"),
+        ("Document original_1", "ancien.pdf"),
+        ("Document original_2", "packing-list.pdf"),
+        ("Document original_3", "certificat.pdf"),
     ]
     assert len({document["url"] for document in documents}) == 3
     assert [d["nom"] for d in approved.data["documents"] if d["etape"] == "transit"] == [

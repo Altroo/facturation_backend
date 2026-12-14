@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from decimal import Decimal
 from uuid import uuid4
 
@@ -21,7 +22,9 @@ from core.views import BaseBulkDeleteView, CompanyAccessMixin
 from stock.services import activate_incoming
 
 from .corrections import authorize_step, consume_approval
+from .documents import append_documents, document_uploads
 from .filters import LogisticsOrderFilter
+from .historical import historical_steps
 from .historical_services import authorize_historical_edit
 from .models import LogisticsOrder, LogisticsPaymentInstallment
 from .permissions import (
@@ -203,8 +206,14 @@ class LogisticsOrderDetailEditDeleteView(CompanyAccessMixin, APIView):
         serializer = LogisticsOrderDetailSerializer(order, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
-    @transaction.atomic
     def put(self, request, pk, *args, **kwargs):
+        with ExitStack() as rollback_uploads:
+            with transaction.atomic():
+                response = self._update(request, pk, rollback_uploads)
+            rollback_uploads.pop_all()
+        return response
+
+    def _update(self, request, pk, rollback_uploads):
         order = get_order(pk, for_update=True)
         self._check_company_access(request, order.company_id)
         if order.is_supplier_purchase:
@@ -240,6 +249,8 @@ class LogisticsOrderDetailEditDeleteView(CompanyAccessMixin, APIView):
             )
         ensure_order_active(order)
         approval = authorize_historical_edit(order, request)
+        step = request.data.get("etape") or historical_steps(order)[1]
+        uploads = document_uploads(order, request.FILES, "historical", step)
         if requested_fields & LOGISTICS_IMPORT_TITLE_FIELDS and not (
             is_responsible or approval
         ):
@@ -253,6 +264,7 @@ class LogisticsOrderDetailEditDeleteView(CompanyAccessMixin, APIView):
         )
         serializer.is_valid(raise_exception=True)
         instance = serializer.save()
+        append_documents(instance, uploads, step=step, user=request.user, rollback_uploads=rollback_uploads)
         consume_approval(instance, approval, request.user)
         instance.sync_global_status(preserve_manual=True)
         response_serializer = LogisticsOrderDetailSerializer(

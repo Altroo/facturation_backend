@@ -4,7 +4,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from rest_framework.exceptions import ValidationError
 
-from .documents import ORIGINAL_DOCUMENT_FILES
+from .documents import ORIGINAL_DOCUMENT_FILES, SUPPORTING_DOCUMENT_FILES
 from .historical import historical_steps
 
 CONDITIONS = {
@@ -523,6 +523,7 @@ PROGRESS_FIELDS = {
     "production": {"date_expedition_prevue", "confirmer_production"},
     "expedition": {
         ORIGINAL_DOCUMENT_FILES,
+        SUPPORTING_DOCUMENT_FILES,
         "date_expedition_reelle",
         "transport",
         "documents_originaux_requis",
@@ -531,6 +532,7 @@ PROGRESS_FIELDS = {
     },
     "transit": {
         ORIGINAL_DOCUMENT_FILES,
+        SUPPORTING_DOCUMENT_FILES,
         "autres_frais_virement_actif",
         "autres_frais_virement",
         "description_frais_virement",
@@ -546,6 +548,7 @@ PROGRESS_FIELDS = {
     },
     "reception": {"date_reelle", "bon_reception_file"},
     "couts": {
+        SUPPORTING_DOCUMENT_FILES,
         "cout_achat_mad",
         "autres_frais_virement_actif",
         "autres_frais_virement",

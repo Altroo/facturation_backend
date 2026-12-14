@@ -942,6 +942,23 @@ class LogisticsOriginalDocument(models.Model):
         ordering = ("pk",)
 
 
+class LogisticsSupportingDocument(models.Model):
+    class Etape(models.TextChoices):
+        DOSSIER = "dossier", _("Commande et lancement")
+        EXPEDITION = "expedition", _("Expédition et documents")
+        TRANSIT = "transit", _("Transit et douane")
+        COSTS = "couts", _("Clôture et coût réel")
+
+    commande = models.ForeignKey(
+        LogisticsOrder, on_delete=models.CASCADE, related_name="justificatifs"
+    )
+    etape = models.CharField(max_length=10, choices=Etape)
+    file = models.FileField(upload_to=get_logistique_document_path, max_length=1000)
+
+    class Meta:
+        ordering = ("pk",)
+
+
 class LogisticsPaymentInstallment(models.Model):
     commande = models.ForeignKey(
         LogisticsOrder,

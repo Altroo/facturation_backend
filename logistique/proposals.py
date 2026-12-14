@@ -15,9 +15,11 @@ from rest_framework.exceptions import ValidationError
 from article.models import Article
 
 from .documents import (
-    ORIGINAL_DOCUMENT_FILES,
-    original_document_label,
-    validate_original_document_step,
+    DOCUMENT_GROUPS,
+    document_label,
+    document_uploads,
+    dossier_documents,
+    existing_document_count,
 )
 from .history import BUSINESS_FIELDS, business_snapshot
 from .models import LogisticsChangeRequestFile
@@ -149,9 +151,8 @@ def prepare_proposal(order, item, request, apply_action):
             }
         )
     data["etape"] = item.etape
-    originals = request.FILES.getlist(ORIGINAL_DOCUMENT_FILES)
-    if originals:
-        validate_original_document_step(order, data["action"], item.etape)
+    groups = document_uploads(order, request.FILES, data["action"], item.etape)
+    current_documents = dossier_documents(order) if groups else []
     selected = (
         item.etape
         if data["action"] == "historical" and not order.is_supplier_purchase
@@ -162,13 +163,13 @@ def prepare_proposal(order, item, request, apply_action):
             {"etape": "La proposition doit concerner uniquement l’étape sélectionnée."}
         )
     files = {
-        field: file for field, file in request.FILES.items() if field != ORIGINAL_DOCUMENT_FILES
+        field: file for field, file in request.FILES.items() if field not in DOCUMENT_GROUPS
     }
     if set(files) - FILE_FIELDS:
         raise ValidationError(
             {"fichiers": "Ce document ne peut pas être joint à cette correction."}
         )
-    for uploaded in [*files.values(), *originals]:
+    for uploaded in files.values():
         validate_logistics_document(uploaded)
     initial_data = {**data, **{field: None for field in files}}
     if data["action"] == "proforma":
@@ -245,15 +246,18 @@ def prepare_proposal(order, item, request, apply_action):
                 for field, new_value in after.items()
                 if before.get(field) != new_value or field in files
             ]
-            item.changes.extend(
-                {
-                    "field": f"{ORIGINAL_DOCUMENT_FILES}_{index}",
-                    "label": original_document_label(index + 1),
-                    "before": "",
-                    "after": file.name,
-                }
-                for index, file in enumerate(originals)
-            )
+            staged_files = dict(files)
+            for field, uploads in groups.items():
+                offset = existing_document_count(current_documents, field, item.etape)
+                for index, file in enumerate(uploads):
+                    key = f"{field}_{index}"
+                    staged_files[key] = file
+                    item.changes.append({
+                        "field": key,
+                        "label": document_label(field, offset + index + 1),
+                        "before": "",
+                        "after": file.name,
+                    })
             if not item.changes:
                 raise ValidationError(
                     {
@@ -276,10 +280,6 @@ def prepare_proposal(order, item, request, apply_action):
     item.save(update_fields=["proposed_data", "original_data", "changes"])
     stored = []
     try:
-        staged_files = {
-            **files,
-            **{f"{ORIGINAL_DOCUMENT_FILES}_{index}": file for index, file in enumerate(originals)},
-        }
         for field, uploaded in staged_files.items():
             document = LogisticsChangeRequestFile.objects.create(
                 request=item,
@@ -336,8 +336,9 @@ def apply_proposal(order, item, request, apply_action):
         for document in documents:
             opened = stack.enter_context(document.file.open("rb"))
             uploaded = File(opened.file, name=document.original_name)
-            if document.field.startswith(f"{ORIGINAL_DOCUMENT_FILES}_"):
-                files.appendlist(ORIGINAL_DOCUMENT_FILES, uploaded)
+            group, _, index = document.field.rpartition("_")
+            if group in DOCUMENT_GROUPS and index.isdigit():
+                files.appendlist(group, uploaded)
             else:
                 files.setlist(document.field, [uploaded])
         proposal = SimpleNamespace(

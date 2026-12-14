@@ -92,7 +92,8 @@ def get_logistics_stats(company_id):
             statut__in=["Documents originaux", "Transit"],
         )
         .filter(
-            Q(documents_originaux_file="") | Q(documents_originaux_file__isnull=True)
+            Q(documents_originaux_file="") | Q(documents_originaux_file__isnull=True),
+            documents_originaux__isnull=True,
         )
         .count(),
         "transit_non_lance": base.filter(

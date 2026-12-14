@@ -3,17 +3,22 @@
 from rest_framework.exceptions import ValidationError
 
 from .corrections import authorize_step, consume_approval
-from .documents import ORIGINAL_DOCUMENT_FILES
+from .documents import DOCUMENT_GROUPS
 from .historical import EDIT_FIELDS, historical_steps
 from .selectors import get_order
 from .serializers import LogisticsOrderUpdateSerializer
+
+
+def _allowed_fields(step):
+    fields = EDIT_FIELDS.get(step, set())
+    return fields | {field for field in DOCUMENT_GROUPS if field.removesuffix("s") in fields}
 
 
 def authorize_historical_edit(order, request):
     _, current = historical_steps(order)
     selected = request.data.get("etape", current)
     approval = authorize_step(order, request, selected)
-    allowed = EDIT_FIELDS.get(selected, set()) | {"etape", "correction_id"}
+    allowed = _allowed_fields(selected) | {"etape", "correction_id"}
     if selected == current:
         allowed |= {"statut"}
     if set(request.data) - allowed:
@@ -52,13 +57,11 @@ def authorize_historical_edit(order, request):
 
 
 def apply_historical_correction(order, request, approval):
-    allowed = EDIT_FIELDS.get(approval.etape, set()) | {
+    allowed = _allowed_fields(approval.etape) | {
         "action",
         "etape",
         "correction_id",
     }
-    if approval.etape == "expedition":
-        allowed.add(ORIGINAL_DOCUMENT_FILES)
     if set(request.data) - allowed:
         raise ValidationError(
             {"etape": "Modifiez uniquement les champs de l’étape sélectionnée."}
