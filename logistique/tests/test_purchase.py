@@ -13,12 +13,14 @@ from django.utils import timezone
 
 from account.models import Membership, Role
 from article.models import Article
-from parameter.models import Marque
+from parameter.models import Categorie, Marque, Unite
 from stock.models import StockMovement, StockReceipt
 from stock.services import incoming_quantity
 
 from logistique.models import LogisticsOrder
 from logistique.purchase import payment_blocker, preparation_blocker
+from logistique.selectors import get_order
+from logistique.serializers import LogisticsOrderLineSerializer
 from logistique.tasks import deliver_purchase_creator_email
 
 from logistique.tests.helpers import (
@@ -42,6 +44,25 @@ from logistique.tests.helpers import (
 )
 
 pytestmark = pytest.mark.django_db
+
+
+def test_article_grid_uses_prefetched_catalog_metadata(purchase_context, django_assert_num_queries):
+    ctx = purchase_context
+    order = validated_dossier(ctx)
+    empty = LogisticsOrderLineSerializer(get_order(order.pk).lignes.all(), many=True).data[0]
+    assert empty["photo"] is empty["categorie_name"] is empty["unite_name"] is None
+    Article.objects.filter(pk=ctx.article.pk).update(
+        photo="articles/grid.webp",
+        categorie=Categorie.objects.create(company=ctx.company, nom="Éclairage"),
+        unite=Unite.objects.create(company=ctx.company, nom="Pièce"),
+    )
+    saved = get_order(order.pk)
+    with django_assert_num_queries(0):
+        row = LogisticsOrderLineSerializer(saved.lignes.all(), many=True).data[0]
+    assert row["photo"].endswith("/articles/grid.webp")
+    assert row["categorie_name"] == "Éclairage"
+    assert row["unite_name"] == "Pièce"
+    assert Decimal(row["prix_achat"]) == Decimal("50.00")
 
 
 def test_creation_has_no_sales_source_and_date_is_optional(purchase_context):

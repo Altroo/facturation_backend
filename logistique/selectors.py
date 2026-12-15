@@ -1,7 +1,10 @@
 """Dossier queries shared by logistics endpoints and business services."""
 
+from django.db.models import Prefetch
 from django.http import Http404
 from django.utils.translation import gettext_lazy as _
+
+from article.models import Article
 
 from .models import LogisticsOrder
 
@@ -30,7 +33,10 @@ def get_order(pk, *, for_update=False):
                 "proformas__source_devis",
                 "lignes",
                 "lignes__client",
-                "lignes__article",
+                Prefetch(
+                    "lignes__article",
+                    queryset=Article.objects.select_related("categorie", "unite"),
+                ),
                 "lignes__expected_emplacement",
                 "events",
                 "documents_originaux",

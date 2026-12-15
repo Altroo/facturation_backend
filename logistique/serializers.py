@@ -81,6 +81,9 @@ def _user_display_name(user):
 
 
 class LogisticsOrderLineSerializer(serializers.ModelSerializer):
+    photo = serializers.ImageField(source="article.photo", read_only=True, allow_null=True)
+    categorie_name = serializers.CharField(source="article.categorie.nom", read_only=True, allow_null=True)
+    unite_name = serializers.CharField(source="article.unite.nom", read_only=True, allow_null=True)
     type_article = serializers.CharField(source="article.type_article", read_only=True)
     proforma_numero = serializers.CharField(
         source="proforma.numero_facture", read_only=True
@@ -101,6 +104,9 @@ class LogisticsOrderLineSerializer(serializers.ModelSerializer):
             "article_reference",
             "designation",
             "marque_name",
+            "photo",
+            "categorie_name",
+            "unite_name",
             "project_reference",
             "quantity",
             "received_quantity",
