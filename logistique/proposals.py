@@ -22,7 +22,7 @@ from .documents import (
     existing_document_count,
 )
 from .history import BUSINESS_FIELDS, business_snapshot
-from .models import LogisticsChangeRequestFile
+from .models import LogisticsChangeRequestFile, purchase_price_text
 from .purchase import action_step
 from .serializers import LogisticsSupplierProformaReviewSerializer, validate_logistics_document
 
@@ -67,6 +67,8 @@ def state_for(order, data, *, include_schedule=False, include_line_ids=False):
         if include_line_ids:
             line_fields.append("id")
         result["lignes"] = list(order.lignes.order_by("pk").values(*line_fields))
+        for line in result["lignes"]:
+            line["prix_achat"] = purchase_price_text(line["prix_achat"])
     if include_schedule:
         result["echeancier_paiement"] = list(
             order.echeances_paiement.select_for_update().order_by("pk").values(

@@ -621,7 +621,8 @@ def test_revised_proforma_updates_the_selected_existing_line(
         assert approved.data["proforma_fournisseur_file"].endswith("/proforma-revisee.pdf")
         duplicate.refresh_from_db()
         assert str(duplicate.quantity) == "102.500"
-        assert str(duplicate.prix_achat) == "2.50"
+        assert duplicate.prix_achat == Decimal("2.50")
+        assert next(row for row in approved.data["lignes"] if row["id"] == duplicate.pk)["prix_achat"] == "2.50"
         assert str(duplicate.total_achat) == "256.25"
         assert list(order.lignes.order_by("pk").values_list("pk", flat=True)) == [original.pk, duplicate.pk]
 

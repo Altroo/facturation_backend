@@ -109,7 +109,7 @@ class PurchaseLineSerializer(serializers.Serializer):
         max_digits=10, decimal_places=3, min_value=Decimal("0.001")
     )
     prix_achat = serializers.DecimalField(
-        max_digits=10, decimal_places=2, min_value=Decimal("0")
+        max_digits=12, decimal_places=4, min_value=Decimal("0")
     )
     expected_emplacement = serializers.IntegerField(
         min_value=1, required=False, allow_null=True

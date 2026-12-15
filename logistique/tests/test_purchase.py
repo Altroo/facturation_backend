@@ -180,6 +180,35 @@ def test_advance100_threshold_is_strict_and_in_supplier_currency(
         assert not order.is_proforma_step_complete
 
 
+def test_purchase_precision_rounds_each_line_before_summing(purchase_context):
+    ctx = purchase_context
+    order = create_dossier(ctx)
+    items = [("284", "14.2760"), ("49", "9.2039"), ("1", "1.0050"), ("1", "1.0050")]
+    response = save_proforma(
+        ctx, order, total="4507.39",
+        lignes=json.dumps([{"article": ctx.article.pk, "quantity": q, "prix_achat": p} for q, p in items]),
+    )
+    assert response.status_code == 200, response.data
+    lines = list(order.lignes.order_by("pk"))
+    assert [line.total_achat for line in lines] == list(map(Decimal, ["4054.38", "450.99", "1.01", "1.01"]))
+    assert order.cout_achat == order.montant_proforma_fournisseur == Decimal("4507.39")
+    assert LogisticsOrderLineSerializer(lines[0]).data["prix_achat"] == "14.2760"
+    lines[0].save(update_fields=["prix_achat"])
+    assert list(get_order(order.pk).lignes.all()) == lines
+    ctx.article.refresh_from_db()
+    assert ctx.article.prix_achat == Decimal("5.00")
+
+
+def test_purchase_rejects_excess_precision(purchase_context):
+    ctx = purchase_context
+    order = create_dossier(ctx)
+    response = save_proforma(
+        ctx, order, lignes=json.dumps([{"article": ctx.article.pk, "quantity": 1, "prix_achat": "5.12345"}])
+    )
+    assert response.status_code == 400
+    assert not order.lignes.exists()
+
+
 def test_supplier_lines_are_independent_snapshots(purchase_context):
     ctx = purchase_context
     order = validated_dossier(ctx)

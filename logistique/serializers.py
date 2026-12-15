@@ -20,6 +20,7 @@ from .models import (
     LogisticsPaymentInstallment,
     LogisticsProcessNote,
     LogisticsSupplier,
+    purchase_price_text,
 )
 from .purchase import validate_purchase_transition, workflow_summary
 
@@ -81,6 +82,11 @@ def _user_display_name(user):
 
 
 class LogisticsOrderLineSerializer(serializers.ModelSerializer):
+    prix_achat = serializers.SerializerMethodField()
+
+    def get_prix_achat(self, obj):
+        return purchase_price_text(obj.prix_achat)
+
     photo = serializers.ImageField(source="article.photo", read_only=True, allow_null=True)
     categorie_name = serializers.CharField(source="article.categorie.nom", read_only=True, allow_null=True)
     unite_name = serializers.CharField(source="article.unite.nom", read_only=True, allow_null=True)

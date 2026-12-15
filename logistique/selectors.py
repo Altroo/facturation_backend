@@ -6,7 +6,7 @@ from django.utils.translation import gettext_lazy as _
 
 from article.models import Article
 
-from .models import LogisticsOrder
+from .models import LogisticsOrder, LogisticsOrderLine
 
 
 def get_order(pk, *, for_update=False):
@@ -31,7 +31,7 @@ def get_order(pk, *, for_update=False):
                 "marques",
                 "proformas",
                 "proformas__source_devis",
-                "lignes",
+                Prefetch("lignes", queryset=LogisticsOrderLine.objects.order_by("pk")),
                 "lignes__client",
                 Prefetch(
                     "lignes__article",

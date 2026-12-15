@@ -8,6 +8,8 @@ from django.utils import timezone
 
 from stock.models import StockMovement
 
+from .models import purchase_price_text
+
 
 def can_adopt_supplier_workflow(order):
     """Read-only eligibility; rechecked under the order lock when saving."""
@@ -109,4 +111,6 @@ def json_snapshot(order):
         ),
         "brand_ids": list(order.marques.order_by("pk").values_list("pk", flat=True)),
     }
+    for line in snapshot["lines"]:
+        line["prix_achat"] = purchase_price_text(line["prix_achat"])
     return json.loads(json.dumps(snapshot, cls=DjangoJSONEncoder))

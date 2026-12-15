@@ -1,6 +1,6 @@
 from collections.abc import Iterable
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from os import path
 from uuid import uuid4
 
@@ -1101,6 +1101,12 @@ class LogisticsOrderProforma(models.Model):
         return f"{self.commande} - {self.proforma}"
 
 
+def purchase_price_text(value):
+    """Keep cent prices compatible with existing API and pending proposal snapshots."""
+    price = Decimal(str(value))
+    return format(price, ".2f" if price == price.quantize(Decimal("0.01")) else ".4f")
+
+
 class LogisticsOrderLine(models.Model):
     commande = models.ForeignKey(
         LogisticsOrder,
@@ -1152,7 +1158,7 @@ class LogisticsOrderLine(models.Model):
         related_name="lignes_logistiques_attendues",
         verbose_name=_("Emplacement de réception prévu"),
     )
-    prix_achat = models.DecimalField(max_digits=10, decimal_places=2)
+    prix_achat = models.DecimalField(max_digits=12, decimal_places=4)
     devise_prix_achat = models.CharField(
         max_length=3, choices=CURRENCY_CHOICES, default="MAD"
     )
@@ -1171,9 +1177,12 @@ class LogisticsOrderLine(models.Model):
         ]
 
     def save(self, *args, **kwargs):
-        self.total_achat = (self.prix_achat or Decimal("0")) * (
-            self.quantity or Decimal("0")
-        )
+        self.total_achat = (
+            Decimal(str(self.prix_achat or 0)) * Decimal(str(self.quantity or 0))
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        fields = kwargs.get("update_fields")
+        if fields is not None and {"prix_achat", "quantity"}.intersection(fields):
+            kwargs["update_fields"] = set(fields) | {"total_achat"}
         super().save(*args, **kwargs)
 
     def __str__(self):
