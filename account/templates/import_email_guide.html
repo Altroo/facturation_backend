@@ -189,9 +189,8 @@
 																	Bonjour {{ first_name }},</p>
 																<p
 																	style="margin:0;margin-top:10px;-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;font-family:Arial, 'helvetica neue', Helvetica, verdana, sans-serif;line-height:24px;color:#0D070B;font-size:16px;letter-spacing: -0.01em">
-																	Vous trouverez ci-joint un fichier modèle pour l'importation des articles. 
-																	Notre système accepte les formats <strong>CSV</strong>, <strong>Excel (.xls)</strong> et <strong>Excel (.xlsx)</strong>.
-																	Voici les spécifications détaillées de chaque champ :</p>
+																	Les deux modèles joints permettent d’importer vos articles. Remplissez le fichier CSV ou Excel à raison d’une ligne par article. Seules les colonnes <strong>designation</strong> et <strong>marque</strong> sont toujours obligatoires.
+																	</p>
 															</td>
 														</tr>
 														<tr>
@@ -206,10 +205,9 @@
 															<td align="left"
 															    style="padding:0;Margin:0;padding-top:10px;padding-left:20px;padding-right:20px">
 																<ul style="margin:0;padding-left:20px;font-family:Arial, 'helvetica neue', Helvetica, verdana, sans-serif;font-size:15px;color:#0D070B;line-height:22px;">
-																	<li style="margin-bottom:8px;"><strong>CSV (.csv)</strong> - Fichier texte avec séparateur point-virgule (;)</li>
-																	<li style="margin-bottom:8px;"><strong>Excel (.xls)</strong> - Format Excel 97-2003</li>
-																	<li style="margin-bottom:8px;"><strong>Excel (.xlsx)</strong> - Format Excel moderne (2007+)</li>
-																</ul>
+																	<li style="margin-bottom:8px;"><strong>CSV (.csv)</strong> en UTF-8 avec le point-virgule comme séparateur de colonnes.</li>
+																	<li style="margin-bottom:8px;"><strong>Excel (.xlsx)</strong> dans la première feuille du modèle. Survolez les en-têtes pour afficher les consignes.</li>
+																	</ul>
 															</td>
 														</tr>
 														<tr>
@@ -224,58 +222,12 @@
 															<td align="left"
 															    style="padding:0;Margin:0;padding-top:10px;padding-left:20px;padding-right:20px">
 																<table class="field-table">
-																	<tr>
-																		<td class="field-name">reference</td>
-																		<td class="field-info"><strong>Optionnel.</strong> Référence unique de l'article. Si vide, une référence sera générée automatiquement.</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">type_article</td>
-																		<td class="field-info"><strong>Obligatoire.</strong> Doit être soit <strong>"Produit"</strong> soit <strong>"Service"</strong>.</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">designation</td>
-																		<td class="field-info"><strong>Obligatoire.</strong> Description de l'article.</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">prix_achat</td>
-																		<td class="field-info"><strong>Obligatoire.</strong> Prix d'achat en format numérique. Utilisez la virgule (,) pour les décimales. Ex: 100,00</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">devise_prix_achat</td>
-																		<td class="field-info"><strong>Obligatoire.</strong> Devise du prix d'achat. Valeurs acceptées : <strong>MAD</strong>, <strong>EUR</strong>, <strong>USD</strong>.</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">prix_vente</td>
-																		<td class="field-info"><strong>Obligatoire.</strong> Prix de vente en format numérique. Utilisez la virgule (,) pour les décimales. Ex: 200,00</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">devise_prix_vente</td>
-																		<td class="field-info"><strong>Obligatoire.</strong> Devise du prix de vente. Valeurs acceptées : <strong>MAD</strong>, <strong>EUR</strong>, <strong>USD</strong>.</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">tva</td>
-																		<td class="field-info"><strong>Obligatoire.</strong> Taux de TVA en pourcentage. Utilisez la virgule (,) pour les décimales. Ex: 20,00</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">remarque</td>
-																		<td class="field-info"><strong>Optionnel.</strong> Remarques ou notes concernant l'article.</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">marque</td>
-																		<td class="field-info"><strong>Optionnel.</strong> Nom de la marque de l'article.</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">categorie</td>
-																		<td class="field-info"><strong>Optionnel.</strong> Catégorie de l'article.</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">emplacement</td>
-																		<td class="field-info"><strong>Optionnel.</strong> Emplacement de stockage de l'article.</td>
-																	</tr>
-																	<tr>
-																		<td class="field-name">unite</td>
-																		<td class="field-info"><strong>Optionnel.</strong> Unité de mesure (Ex: Pièce, Kg, Litre, etc.).</td>
-																	</tr>
+																    {% for name, description in columns.items %}
+																    <tr>
+																        <td class="field-name">{{ name }}</td>
+																        <td class="field-info">{% if name in required %}<strong>Obligatoire.</strong> {% endif %}{{ description|linebreaksbr }}</td>
+																    </tr>
+																    {% endfor %}
 																</table>
 															</td>
 														</tr>
@@ -291,16 +243,11 @@
 															<td align="left"
 															    style="padding:0;Margin:0;padding-top:10px;padding-left:20px;padding-right:20px">
 																<ul style="margin:0;padding-left:20px;font-family:Arial, 'helvetica neue', Helvetica, verdana, sans-serif;font-size:15px;color:#0D070B;line-height:22px;">
-																	<li style="margin-bottom:8px;">La première ligne doit contenir les en-têtes de colonnes</li>
-																	<li style="margin-bottom:8px;">Pour les fichiers CSV, utilisez le point-virgule (;) comme séparateur</li>
-																	<li style="margin-bottom:8px;">Pour les fichiers CSV, l'encodage doit être UTF-8</li>
-																	<li style="margin-bottom:8px;">Pour Excel, utilisez la première feuille du classeur</li>
-																	<li style="margin-bottom:8px;">Les nombres décimaux doivent utiliser la virgule (,) comme séparateur</li>
-																	<li style="margin-bottom:8px;">Les champs <strong>type_article</strong>, <strong>designation</strong>, <strong>prix_achat</strong>, <strong>devise_prix_achat</strong>, <strong>prix_vente</strong>, <strong>devise_prix_vente</strong>, et <strong>tva</strong> sont obligatoires</li>
-																	<li style="margin-bottom:8px;">Si la référence est vide, une référence unique sera générée automatiquement</li>
-																	<li style="margin-bottom:8px;">Les devises acceptées sont : MAD, EUR, USD</li>
-																	<li style="margin-bottom:8px;">Le type d'article doit être exactement "Produit" ou "Service"</li>
-																</ul>
+																	<li style="margin-bottom:8px;">Conservez les en-têtes de la première ligne. Vos anciens fichiers restent compatibles. Si les nouvelles colonnes sont absentes, la vente est en HT, le seuil est à zéro et aucun conditionnement n’est ajouté.</li>
+																	<li style="margin-bottom:8px;">Pour les décimales, utilisez une virgule ou un point. N’ajoutez pas de symbole monétaire ni d’unité dans les nombres.</li>
+																	<li style="margin-bottom:8px;">Dans <strong>conditionnements</strong>, chaque nom doit être unique et chaque quantité positive, avec trois décimales maximum. Pour un produit vendu au m², indiquez <strong>m²</strong> dans <strong>unite</strong> et par exemple <strong>Colis=5,12</strong> dans <strong>conditionnements</strong>. En logistique, les boutons + et − ajustent alors la quantité de 5,12 m². Laissez la cellule vide pour un service ou un produit sans conditionnement.</li>
+																	<li style="margin-bottom:8px;">Ajoutez les photos dans les fiches articles après l’importation.</li>
+																	</ul>
 															</td>
 														</tr>
 														<tr>

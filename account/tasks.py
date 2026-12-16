@@ -2,7 +2,9 @@ from io import BytesIO
 from random import shuffle
 
 import openpyxl
+from openpyxl.comments import Comment
 from openpyxl.styles import Font, PatternFill
+from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 from PIL import Image, ImageDraw, ImageFont
@@ -15,6 +17,7 @@ from django.core.mail import EmailMessage
 from django.template.loader import render_to_string
 
 from account.models import CustomUser
+from article.import_fields import ARTICLE_IMPORT_FIELDS, REQUIRED_IMPORT_FIELDS
 from facturation_backend.celery_conf import app
 from facturation_backend.settings import STATIC_PATH
 from core.images import ImageProcessor
@@ -47,11 +50,8 @@ def send_csv_example_email(self, user_pk, email_):
     try:
         user = CustomUser.objects.get(pk=user_pk)
 
-        # Create CSV content with headers only
-        csv_headers = (
-            "reference;type_article;designation;prix_achat;devise_prix_achat;"
-            "prix_vente;devise_prix_vente;tva;remarque;marque;categorie;emplacement;unite\n"
-        )
+        headers = list(ARTICLE_IMPORT_FIELDS)
+        csv_headers = ";".join(headers) + "\n"
 
         # Create Excel template
         wb = openpyxl.Workbook()
@@ -60,22 +60,6 @@ def send_csv_example_email(self, user_pk, email_):
             raise RuntimeError("Le classeur Excel ne contient aucune feuille active")
         ws.title = "Articles"
 
-        # Headers for Excel
-        headers = [
-            "reference",
-            "type_article",
-            "designation",
-            "prix_achat",
-            "devise_prix_achat",
-            "prix_vente",
-            "devise_prix_vente",
-            "tva",
-            "remarque",
-            "marque",
-            "categorie",
-            "emplacement",
-            "unite",
-        ]
         ws.append(headers)
 
         # Style headers
@@ -101,6 +85,23 @@ def send_csv_example_email(self, user_pk, email_):
             column_letter = get_column_letter(column_index)
             ws.column_dimensions[column_letter].width = adjusted_width
 
+        # Hints belong in the headers so importing a template never creates sample products.
+        ws.freeze_panes = "A2"
+        for cell in ws[1]:
+            name = str(cell.value)
+            prefix = "Obligatoire. " if name in REQUIRED_IMPORT_FIELDS else ""
+            cell.comment = Comment(prefix + ARTICLE_IMPORT_FIELDS[name], "E.B.H Facturation")
+            cell.comment.width = 320
+            cell.comment.height = 110
+        for name, width in {"designation": 32, "conditionnements": 42, "stock_minimum": 20}.items():
+            ws.column_dimensions[get_column_letter(headers.index(name) + 1)].width = width
+        basis = get_column_letter(headers.index("prix_vente_base") + 1)
+        options = DataValidation(type="list", formula1='"HT,TTC"', allow_blank=True)
+        options.showErrorMessage = True
+        options.error = "Choisissez HT ou TTC."
+        ws.add_data_validation(options)
+        options.add(f"{basis}2:{basis}1048576")
+
         # Save Excel to bytes
         excel_buffer = BytesIO()
         wb.save(excel_buffer)
@@ -114,6 +115,8 @@ def send_csv_example_email(self, user_pk, email_):
             mail_template,
             {
                 "first_name": user.first_name,
+                "columns": ARTICLE_IMPORT_FIELDS,
+                "required": REQUIRED_IMPORT_FIELDS,
             },
         )
 

@@ -1,11 +1,11 @@
 import csv
 import io
-from decimal import Decimal, InvalidOperation
-from re import search
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from re import fullmatch, search, sub
 from typing import cast
 
 import openpyxl
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import BooleanField, Case, Value, When
 from django.http import Http404
 from django.utils.translation import gettext_lazy as _
@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 
 from account.models import Membership
 from account.tasks import send_csv_example_email
+from company.models import Company
 from core.constants import CURRENCY_CHOICES
 from core.permissions import can_create, can_update, can_delete
 from core.utils import format_number_with_dynamic_digits
@@ -27,6 +28,7 @@ from parameter.models import Marque, Categorie, Unite, Emplacement
 from stock.models import StockBalance
 from stock.services import prepare_article_stock_snapshots
 from .filters import ArticleFilter
+from .import_fields import PACKAGE_EXAMPLE
 from .models import Article
 from .serializers import (
     ArticleSerializer,
@@ -341,7 +343,8 @@ class ImportArticlesView(CompanyAccessMixin, APIView):
 
     Expected columns: reference, type_article, designation,
     prix_achat, devise_prix_achat, prix_vente, devise_prix_vente,
-    tva, remarque, marque, categorie, emplacement, unite.
+    tva, remarque, marque, categorie, emplacement, unite,
+    prix_vente_base, stock_minimum, conditionnements.
 
     Supported formats: .csv, .xls, .xlsx
 
@@ -427,7 +430,35 @@ class ImportArticlesView(CompanyAccessMixin, APIView):
         return value_str
 
     @staticmethod
-    def _parse_file(file) -> list[dict]:
+    def _parse_packages(raw: str, article_type: str, unit: str) -> list[dict]:
+        if not raw:
+            return []
+        if article_type != "Produit":
+            raise ValueError("Les conditionnements sont réservés aux produits.")
+        if not unit:
+            raise ValueError("Renseignez la colonne unite pour les conditionnements.")
+        options = []
+        for index, package in enumerate(raw.split("|"), 1):
+            name, _, quantity = package.partition("=")
+            name = name.strip()
+            quantity = quantity.strip().replace(",", ".")
+            if not name or len(name) > 60 or not fullmatch(r"[0-9]{1,7}(?:\.[0-9]{1,3})?", quantity):
+                raise ValueError(
+                    f"Conditionnement {index} invalide. Utilisez Nom=quantité (nom de 60 caractères "
+                    f"maximum, trois décimales maximum). Exemple fictif : {PACKAGE_EXAMPLE}."
+                )
+            if Decimal(quantity) <= 0:
+                raise ValueError(f"Conditionnement {index} : la quantité doit être positive.")
+            options.append({"nom": name, "quantite": quantity})
+        try:
+            return ArticleSerializer.validate_conditionnements(options)
+        except ValidationError as exc:
+            if exc.detail and isinstance(exc.detail[0], str):
+                raise ValueError(str(exc.detail[0])) from exc
+            raise ValueError("Vérifiez les noms et les quantités des conditionnements.") from exc
+
+    @classmethod
+    def _parse_file(cls, file) -> list[dict]:
         """Parse CSV or Excel file and return list of row dictionaries."""
         filename = file.name.lower()
 
@@ -438,13 +469,8 @@ class ImportArticlesView(CompanyAccessMixin, APIView):
             except UnicodeDecodeError:
                 raise ValueError(_("Le fichier CSV doit être encodé en UTF-8."))
 
-            # Detect delimiter
-            try:
-                dialect = csv.Sniffer().sniff(content[:2048], delimiters=",;\t|")
-                delimiter = dialect.delimiter
-            except csv.Error:
-                delimiter = ";"
-
+            # Decimal commas and package separators in data cells are not column separators.
+            delimiter = cls._detect_delimiter(content.partition("\n")[0].strip())
             reader = csv.DictReader(io.StringIO(content), delimiter=delimiter)
             return list(reader)
 
@@ -457,31 +483,39 @@ class ImportArticlesView(CompanyAccessMixin, APIView):
                     raise ValueError(_("Le fichier Excel ne contient aucune feuille."))
 
                 # Get headers from first row
-                rows_iter = sheet.iter_rows(values_only=True)
+                rows_iter = sheet.iter_rows()
                 raw_headers = next(rows_iter, None)
 
                 if not raw_headers:
                     raise ValueError(_("Le fichier Excel est vide."))
                 headers = [
-                    _stringify_cell_value(header).strip() if header is not None else ""
-                    for header in cast(tuple[object, ...], raw_headers)
+                    _stringify_cell_value(cell.value).strip() if cell.value is not None else ""
+                    for cell in raw_headers
                 ]
 
                 # Convert to list of dicts
                 rows = []
-                for row_values in rows_iter:
+                for cells in rows_iter:
                     # Skip empty rows
                     if all(
-                        value is None or _stringify_cell_value(value).strip() == ""
-                        for value in row_values
+                        cell.value is None or _stringify_cell_value(cell.value).strip() == ""
+                        for cell in cells
                     ):
                         continue
                     row_dict: dict[str, str] = {}
-                    for header, value in zip(headers, row_values):
+                    for header, cell in zip(headers, cells):
+                        value = cell.value
                         if header:
                             # Convert None and numeric values to string
                             if value is None:
                                 row_dict[header] = ""
+                            elif header.lower() == "tva" and isinstance(value, (int, float)):
+                                # A percentage-formatted rate is stored as a fraction in XLSX.
+                                # Ignore quoted/escaped literals in the positive format section.
+                                number_format = sub(r'"[^"]*"|\\.|_.|\*.', "", cell.number_format or "")
+                                if "%" in number_format.partition(";")[0]:
+                                    value = Decimal(str(value)) * 100
+                                row_dict[header] = str(value)
                             else:
                                 row_dict[header] = _stringify_cell_value(value)
                     rows.append(row_dict)
@@ -546,11 +580,15 @@ class ImportArticlesView(CompanyAccessMixin, APIView):
             )
 
         # --- iterate ---------------------------------------------------------
+        company = Company.objects.get(pk=company_id)
         next_num = self._get_max_art_number(company_id) + 1
         errors: list[dict] = []
         created_count = 0
 
         for idx, row in enumerate(rows, start=2):  # row 1 is the header
+            if any(v.strip() for v in row.get(None, [])):
+                errors.append({"row": idx, "message": "Trop de colonnes. Vérifiez les séparateurs et les guillemets du CSV."})
+                continue
             # normalize keys to lowercase, stripped
             normalized_row: dict[str, str] = {
                 k.strip().lower(): (v or "").strip()
@@ -584,6 +622,32 @@ class ImportArticlesView(CompanyAccessMixin, APIView):
             else:
                 type_article = "Produit"
 
+            basis = normalized_row.get("prix_vente_base", "").upper() or "HT"
+            if basis not in ("HT", "TTC"):
+                errors.append({"row": idx, "message": "prix_vente_base invalide. Choisissez HT ou TTC."})
+                continue
+            minimum = normalized_row.get("stock_minimum", "") or "0"
+            minimum = "".join(minimum.split()).replace(",", ".")
+            if not fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,3})?", minimum):
+                errors.append({"row": idx, "message": "stock_minimum invalide. Utilisez un nombre positif ou nul avec trois décimales maximum."})
+                continue
+            stock_minimum = Decimal(minimum)
+            if stock_minimum and type_article == "Service":
+                errors.append({"row": idx, "message": "Le stock minimum est réservé aux produits."})
+                continue
+            if stock_minimum and company.stock_management_enabled and not normalized_row.get("emplacement"):
+                errors.append({"row": idx, "message": "Renseignez l’emplacement pour activer le seuil de stock."})
+                continue
+            try:
+                packages = self._parse_packages(
+                    normalized_row.get("conditionnements", ""),
+                    type_article,
+                    normalized_row.get("unite", ""),
+                )
+            except ValueError as exc:
+                errors.append({"row": idx, "message": str(exc)})
+                continue
+
             # --- reference ---------------------------------------------------
             reference = normalized_row.get("reference", "")
             if not reference:
@@ -604,9 +668,16 @@ class ImportArticlesView(CompanyAccessMixin, APIView):
             for field_name, default in decimal_fields.items():
                 raw = normalized_row.get(field_name, default) or default
                 try:
-                    value = Decimal(self._normalize_decimal(raw))
+                    numeric_text = raw.removesuffix("%").strip() if field_name == "tva" else raw
+                    value = Decimal(self._normalize_decimal(numeric_text))
                     # Round to 2 decimal places for prices and TVA
-                    decimal_values[field_name] = value.quantize(Decimal("0.01"))
+                    if not value.is_finite() or value < 0:
+                        raise InvalidOperation
+                    value = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    limit = 1000 if field_name == "tva" else 100_000_000
+                    if value >= limit:
+                        raise InvalidOperation
+                    decimal_values[field_name] = value
                 except InvalidOperation:
                     errors.append(
                         {
@@ -618,6 +689,12 @@ class ImportArticlesView(CompanyAccessMixin, APIView):
                     break
             if decimal_error:
                 continue
+
+            # As in the form, retain the entry basis but store the unit price before tax.
+            if basis == "TTC":
+                decimal_values["prix_vente"] = (
+                    decimal_values["prix_vente"] * 100 / (100 + decimal_values["tva"])
+                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
             remarque = normalized_row.get("remarque", "") or None
 
@@ -660,34 +737,39 @@ class ImportArticlesView(CompanyAccessMixin, APIView):
                 errors.append({"row": idx, "message": "La marque est obligatoire."})
                 continue
 
-            # --- foreign keys ------------------------------------------------
-            marque = self._resolve_fk(Marque, normalized_row.get("marque"), company_id)
-            categorie = self._resolve_fk(
-                Categorie, normalized_row.get("categorie"), company_id
-            )
-            emplacement = self._resolve_fk(
-                Emplacement, normalized_row.get("emplacement"), company_id
-            )
-            unite = self._resolve_fk(Unite, normalized_row.get("unite"), company_id)
-
-            # --- create ------------------------------------------------------
             try:
-                Article.objects.create(
-                    company_id=company_id,
-                    reference=reference,
-                    designation=designation,
-                    type_article=type_article,
-                    prix_achat=decimal_values["prix_achat"],
-                    devise_prix_achat=devise_prix_achat,
-                    prix_vente=decimal_values["prix_vente"],
-                    devise_prix_vente=devise_prix_vente,
-                    tva=decimal_values["tva"],
-                    remarque=remarque,
-                    marque=marque,
-                    categorie=categorie,
-                    emplacement=emplacement,
-                    unite=unite,
-                )
+                with transaction.atomic():
+                    # --- foreign keys ------------------------------------------------
+                    marque = self._resolve_fk(Marque, normalized_row.get("marque"), company_id)
+                    categorie = self._resolve_fk(
+                        Categorie, normalized_row.get("categorie"), company_id
+                    )
+                    emplacement = self._resolve_fk(
+                        Emplacement, normalized_row.get("emplacement"), company_id
+                    )
+                    unite = self._resolve_fk(Unite, normalized_row.get("unite"), company_id)
+
+                    article = Article.objects.create(
+                        company=company,
+                        prix_vente_base=basis,
+                        stock_minimum=stock_minimum,
+                        conditionnements=packages,
+                        reference=reference,
+                        designation=designation,
+                        type_article=type_article,
+                        prix_achat=decimal_values["prix_achat"],
+                        devise_prix_achat=devise_prix_achat,
+                        prix_vente=decimal_values["prix_vente"],
+                        devise_prix_vente=devise_prix_vente,
+                        tva=decimal_values["tva"],
+                        remarque=remarque,
+                        marque=marque,
+                        categorie=categorie,
+                        emplacement=emplacement,
+                        unite=unite,
+                    )
+                    if stock_minimum:
+                        ArticleSerializer.ensure_stock_balance(article)
                 created_count += 1
             except IntegrityError:
                 errors.append(
@@ -699,6 +781,12 @@ class ImportArticlesView(CompanyAccessMixin, APIView):
 
         response_data = {"total": len(rows), "created": created_count, "errors": errors}
         if errors and created_count == 0:
+            # Keep the legacy import response and expose row details to the web error handler.
+            response_data.update(
+                status_code=400,
+                message="Aucun article importé.",
+                details={"errors": errors},
+            )
             return Response(response_data, status=status.HTTP_400_BAD_REQUEST)
         elif errors:
             return Response(response_data, status=status.HTTP_207_MULTI_STATUS)

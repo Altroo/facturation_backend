@@ -129,7 +129,8 @@ class ArticleBaseSerializer(serializers.ModelSerializer):
     def get_stock_state(self, instance):
         return self._stock_value(instance, "stock_state")
 
-    def validate_conditionnements(self, value):
+    @staticmethod
+    def validate_conditionnements(value):
         choices = ConditionnementSerializer(data=value, many=True)
         choices.is_valid(raise_exception=True)
         options = choices.validated_data
@@ -304,7 +305,7 @@ class ArticleSerializer(ArticleBaseSerializer):
 
         # Save once - creates only one history entry as "created"
         instance.save()
-        self._ensure_stock_balance(instance)
+        self.ensure_stock_balance(instance)
         return instance
 
     def update(self, instance: Article, validated_data) -> Article:
@@ -353,7 +354,7 @@ class ArticleSerializer(ArticleBaseSerializer):
                 self._save_photo(instance, cast(File, photo))
 
         instance.save()
-        self._ensure_stock_balance(instance)
+        self.ensure_stock_balance(instance)
         return instance
 
     @staticmethod
@@ -361,7 +362,7 @@ class ArticleSerializer(ArticleBaseSerializer):
         instance.photo.save(photo.name or "article.webp", photo, save=False)
 
     @staticmethod
-    def _ensure_stock_balance(instance):
+    def ensure_stock_balance(instance):
         if (
             instance.company.stock_management_enabled
             and (instance.type_article or "").lower() == "produit"
