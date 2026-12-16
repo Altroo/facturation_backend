@@ -1143,6 +1143,8 @@ class LogisticsOrderLine(models.Model):
     designation = models.TextField(blank=True, default="")
     marque_name = models.CharField(max_length=255, blank=True, default="")
     project_reference = models.CharField(max_length=100, blank=True, default="")
+    # Snapshot the chosen package independently from future catalogue changes.
+    conditionnement = models.JSONField(null=True, blank=True)
     quantity = models.DecimalField(max_digits=10, decimal_places=3)
     received_quantity = models.DecimalField(
         max_digits=10,

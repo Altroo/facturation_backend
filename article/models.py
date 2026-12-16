@@ -60,6 +60,9 @@ class Article(models.Model):
         verbose_name=_("Unité"),
         help_text=_("Unité de mesure (ex: pièce, kg)"),
     )
+    # The first package is the default. Quantities are in the article's own unit.
+    conditionnements = models.JSONField(default=list, blank=True, db_default=[])
+
     # Core fields
     reference = models.CharField(
         max_length=100,

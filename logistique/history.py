@@ -183,6 +183,10 @@ def business_snapshot(order, *, include_lines=False):
             f"{line.article_reference or line.article_id} : {line.designation} ; "
             f"quantité {line.quantity} ; prix d’achat {purchase_price_text(line.prix_achat)} {line.devise_prix_achat}"
             + (
+                f" · {line.conditionnement['nom']} ({line.conditionnement['quantite']})"
+                if line.conditionnement else ""
+            )
+            + (
                 f" ; emplacement {line.expected_emplacement}"
                 if line.expected_emplacement_id
                 else ""

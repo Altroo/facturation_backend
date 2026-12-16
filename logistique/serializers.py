@@ -82,6 +82,7 @@ def _user_display_name(user):
 
 
 class LogisticsOrderLineSerializer(serializers.ModelSerializer):
+    conditionnements = serializers.ReadOnlyField(source="article.conditionnements")
     prix_achat = serializers.SerializerMethodField()
 
     def get_prix_achat(self, obj):
@@ -108,6 +109,8 @@ class LogisticsOrderLineSerializer(serializers.ModelSerializer):
             "client_name",
             "article",
             "article_reference",
+            "conditionnements",
+            "conditionnement",
             "designation",
             "marque_name",
             "photo",

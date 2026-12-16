@@ -108,13 +108,45 @@ def create_purchase_dossier(company_id, user, data):
     return [order]
 
 
-def _create_purchase_lines(order, lines):
-    created = []
-    # Keep the catalog defaults used for the preview stable through its snapshot.
-    article_ids = {line["article"] for line in lines}
-    articles = Article.objects.filter(company_id=order.company_id).select_for_update().order_by("pk").in_bulk(article_ids)
-    if articles.keys() != article_ids:
+def _resolve_packages(order, lines, *, validated):
+    """Validate package snapshots under the same lock used to save the lines."""
+    ids = {row["article"] for row in lines}
+    articles = Article.objects.filter(company_id=order.company_id).select_for_update().order_by("pk").in_bulk(ids)
+    if articles.keys() != ids:
         raise ValidationError({"lignes": "Un article a changé ou a été supprimé. Rechargez le dossier."})
+    saved = {
+        pk: (article_id, option)
+        for pk, article_id, option in order.lignes.values_list("pk", "article_id", "conditionnement")
+    }
+    for index, row in enumerate(lines, 1):
+        article = articles[row["article"]]
+        options = article.conditionnements
+        selected = row.get("conditionnement")
+        size = row.pop("quantite_par_colis", None)
+        previous = saved.get(row.get("id"))
+        if selected:
+            if selected not in options and previous != (article.pk, selected):
+                raise ValidationError({"lignes": f"Ligne {index} : conditionnement indisponible pour cet article."})
+        elif size:
+            # Suppliers may use different packs for a single reference. Keep
+            # the imported size on this line without editing the catalogue.
+            selected = next(
+                (item for item in options if item["quantite"] == size),
+                {"nom": "Colis", "quantite": size},
+            )
+        elif previous and previous[0] == article.pk:
+            selected = previous[1]
+        elif not validated and options:
+            selected = options[0]
+        if selected:
+            row["conditionnement"] = selected
+    return articles
+
+
+def _create_purchase_lines(order, lines, *, articles=None):
+    created = []
+    if articles is None:
+        articles = _resolve_packages(order, lines, validated=False)
     for line in lines:
         article = articles[line["article"]]
         new_line = LogisticsOrderLine.objects.create(
@@ -124,6 +156,7 @@ def _create_purchase_lines(order, lines):
             designation=article.designation,
             marque_name=str(article.marque) if article.marque_id else "",
             quantity=line["quantity"],
+            conditionnement=line.get("conditionnement"),
             prix_achat=line["prix_achat"],
             devise_prix_achat=order.devise,
             expected_emplacement_id=line.get("expected_emplacement")
@@ -136,7 +169,10 @@ def _create_purchase_lines(order, lines):
 def _apply_validated_proforma_lines(order, lines, removed_ids):
     existing = {line.pk: line for line in order.lignes.select_for_update().order_by("pk")}
     identifiers = [line.get("id") for line in lines]
+    articles = _resolve_packages(order, lines, validated=True)
     if removed_ids is None and all(pk is None for pk in identifiers):
+        if any("conditionnement" in row for row in lines):
+            raise ValidationError({"lignes": "Rechargez le dossier pour modifier les conditionnements."})
         # Older clients resubmit every validated line without an ID. Accept a
         # round-trip, including repeated articles and changes in display order.
         saved = Counter(
@@ -186,7 +222,10 @@ def _apply_validated_proforma_lines(order, lines, removed_ids):
             raise ValidationError(
                 {"lignes": "Corrigez les quantités ou les prix sans remplacer les articles ni leurs emplacements."}
             )
-        if (line.quantity, line.prix_achat) != (data["quantity"], data["prix_achat"]):
+        if (
+            (line.quantity, line.prix_achat) != (data["quantity"], data["prix_achat"])
+            or data.get("conditionnement", line.conditionnement) != line.conditionnement
+        ):
             changes.append((line, data))
     if not (changes or additions or removed):
         return
@@ -215,11 +254,12 @@ def _apply_validated_proforma_lines(order, lines, removed_ids):
     if removed:
         order.lignes.filter(pk__in=removed).delete()
     if additions:
-        activate_incoming(order, lines=_create_purchase_lines(order, additions))
+        activate_incoming(order, lines=_create_purchase_lines(order, additions, articles=articles))
     for line, data in changes:
         line.quantity = data["quantity"]
         line.prix_achat = data["prix_achat"]
-        line.save(update_fields=["quantity", "prix_achat", "total_achat"])
+        line.conditionnement = data.get("conditionnement", line.conditionnement)
+        line.save(update_fields=["quantity", "prix_achat", "total_achat", "conditionnement"])
 
 
 def apply_purchase_action(order, request, approval, *, rollback_uploads):
@@ -343,8 +383,9 @@ def apply_purchase_action(order, request, approval, *, rollback_uploads):
                         "lignes": "Des réceptions utilisent déjà ces lignes. Elles ne peuvent plus être remplacées."
                     }
                 )
+            articles = _resolve_packages(order, lines, validated=False)
             order.lignes.all().delete()
-            _create_purchase_lines(order, lines)
+            _create_purchase_lines(order, lines, articles=articles)
         getattr(order, "_prefetched_objects_cache", {}).pop("lignes", None)
         order.statut_proforma_conformite = {
             "control": "En contrôle",

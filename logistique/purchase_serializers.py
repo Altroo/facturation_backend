@@ -5,6 +5,7 @@ from rest_framework import serializers
 
 from account.models import Membership
 from article.models import Article
+from article.serializers import ConditionnementSerializer
 from parameter.models import Emplacement, Marque
 from stock.services import is_product
 
@@ -103,6 +104,8 @@ class PurchaseDossierSerializer(serializers.Serializer):
 
 
 class PurchaseLineSerializer(serializers.Serializer):
+    conditionnement = ConditionnementSerializer(required=False)
+    colis = serializers.IntegerField(min_value=1, required=False, write_only=True)
     id = serializers.IntegerField(min_value=1, required=False)
     article = serializers.IntegerField(min_value=1)
     quantity = serializers.DecimalField(
@@ -114,6 +117,19 @@ class PurchaseLineSerializer(serializers.Serializer):
     expected_emplacement = serializers.IntegerField(
         min_value=1, required=False, allow_null=True
     )
+
+    def validate(self, attrs):
+        # Automated supplier imports can provide both area and box count.
+        boxes = attrs.pop("colis", None)
+        if boxes is not None:
+            per_box = attrs["quantity"] / boxes
+            if per_box != per_box.quantize(Decimal("0.001")):
+                raise serializers.ValidationError({"colis": "Quantité par colis non représentable à trois décimales."})
+            selected = attrs.get("conditionnement")
+            if selected and Decimal(selected["quantite"]) != per_box:
+                raise serializers.ValidationError({"colis": "Le nombre de colis ne correspond pas au conditionnement."})
+            attrs["quantite_par_colis"] = format(per_box, ".3f")
+        return attrs
 
 
 class PurchaseProformaSerializer(LogisticsSupplierProformaReviewSerializer):

@@ -23,6 +23,17 @@ from stock.services import (
 from .models import Article
 
 
+class ConditionnementSerializer(serializers.Serializer):
+    nom = serializers.CharField(max_length=60)
+    quantite = serializers.DecimalField(
+        max_digits=10, decimal_places=3, min_value=Decimal("0.001")
+    )
+
+    def validate(self, attrs):
+        # Decimal strings preserve the same precision in JSON and on the web.
+        return {"nom": attrs["nom"], "quantite": str(attrs["quantite"])}
+
+
 class ArticleBaseSerializer(serializers.ModelSerializer):
     """Common fields and validation for all article serializers."""
 
@@ -55,6 +66,7 @@ class ArticleBaseSerializer(serializers.ModelSerializer):
             "devise_prix_vente",
             "tva",
             "stock_minimum",
+            "conditionnements",
             "remarque",
             "photo",
             "archived",
@@ -117,6 +129,14 @@ class ArticleBaseSerializer(serializers.ModelSerializer):
     def get_stock_state(self, instance):
         return self._stock_value(instance, "stock_state")
 
+    def validate_conditionnements(self, value):
+        choices = ConditionnementSerializer(data=value, many=True)
+        choices.is_valid(raise_exception=True)
+        options = choices.validated_data
+        if len({item["nom"].casefold() for item in options}) != len(options):
+            raise serializers.ValidationError("Chaque conditionnement doit avoir un nom distinct.")
+        return options
+
     def validate(self, attrs):
         errors = {}
         required = {
@@ -163,6 +183,21 @@ class ArticleBaseSerializer(serializers.ModelSerializer):
             errors["emplacement"] = _(
                 "Un emplacement est requis pour un produit géré en stock."
             )
+        packages = attrs.get("conditionnements", getattr(self.instance, "conditionnements", []))
+        if (
+            self.instance
+            and self.instance.unite_id is not None
+            and "unite" in attrs
+            and getattr(attrs["unite"], "pk", None) != self.instance.unite_id
+            and self.instance.lignes_logistiques.filter(conditionnement__isnull=False).exists()
+        ):
+            errors["unite"] = _("Cette unité est utilisée par un conditionnement enregistré dans un dossier logistique.")
+        if packages:
+            unit = attrs.get("unite", getattr(self.instance, "unite", None))
+            if not unit or not company or unit.company_id != company.pk:
+                errors["unite"] = _("Choisissez une unité de la société pour les conditionnements.")
+            if (type_article or "").lower() != "produit":
+                errors["conditionnements"] = _("Les conditionnements sont réservés aux produits.")
         if errors:
             raise serializers.ValidationError(errors)
         return attrs
@@ -273,6 +308,11 @@ class ArticleSerializer(ArticleBaseSerializer):
         return instance
 
     def update(self, instance: Article, validated_data) -> Article:
+        if set(validated_data) == {"conditionnements"}:
+            instance.conditionnements = validated_data["conditionnements"]
+            instance.save(update_fields=["conditionnements", "date_updated"])
+            return instance
+
         # Process photo field
         photo = self._process_image_field("photo", validated_data, instance)
 
@@ -409,6 +449,7 @@ class ArticleListSerializer(serializers.ModelSerializer):
             "photo",
             "tva",
             "stock_minimum",
+            "conditionnements",
             "remarque",
             "archived",
             "date_created",
