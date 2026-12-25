@@ -157,6 +157,7 @@ def incoming_quantity(balance):
         LogisticsOrderLine.objects.filter(
             commande__company_id=balance.company_id,
             commande__statut_commande_lancement="Terminée",
+            quantity__gt=F("received_quantity"),
             expected_emplacement_id=balance.emplacement_id,
             article_id=balance.article_id,
         )
@@ -214,6 +215,7 @@ def prepare_balance_snapshots(
         for row in LogisticsOrderLine.objects.filter(
             commande__company_id__in=company_ids,
             commande__statut_commande_lancement="Terminée",
+            quantity__gt=F("received_quantity"),
             article_id__in=article_ids,
             expected_emplacement_id__in=emplacement_ids,
         )
@@ -854,8 +856,12 @@ def validate_receipt(receipt, actor):
                 {"lines": _("Une ligne ne correspond pas au dossier logistique.")}
             )
         logistics_line = (
-            type(logistics_line).objects.select_for_update().get(pk=logistics_line.pk)
+            LogisticsOrderLine.all_objects.select_for_update().get(pk=logistics_line.pk)
         )
+        if logistics_line.removed_from_proforma:
+            raise ValidationError(
+                {"lines": _("Un article a été retiré de la proforma. Recréez la réception avec les lignes actuelles.")}
+            )
         remaining = logistics_line.quantity - logistics_line.received_quantity
         if line.quantity <= ZERO or line.quantity > remaining:
             raise ValidationError(
@@ -928,8 +934,7 @@ def cancel_receipt(receipt, actor):
         )
         receipt_line = receipt.lines.get(pk=movement.source_line_id)
         logistics_line = (
-            type(receipt_line.logistics_line)
-            .objects.select_for_update()
+            LogisticsOrderLine.all_objects.select_for_update()
             .get(pk=receipt_line.logistics_line_id)
         )
         logistics_line.received_quantity = max(
@@ -938,7 +943,12 @@ def cancel_receipt(receipt, actor):
         logistics_line.save(update_fields=("received_quantity",))
     receipt.status = StockReceipt.STATUS_CANCELLED
     receipt.save(update_fields=("status",))
-    if order.statut == "Réception locale":
+    if order.statut == "Réception locale" and (
+        not order.is_supplier_purchase
+        or order.lignes.filter(
+            article__type_article__iexact="produit", received_quantity__lt=F("quantity")
+        ).exists()
+    ):
         order.statut = "Dédouanement"
         order.date_reelle = None
         order.save(update_fields=("statut", "date_reelle", "date_updated"))

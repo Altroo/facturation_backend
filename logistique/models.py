@@ -1107,7 +1107,17 @@ def purchase_price_text(value):
     return format(price, ".2f" if price == price.quantize(Decimal("0.01")) else ".4f")
 
 
+class ActiveOrderLineManager(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(removed_from_proforma=False)
+
+
 class LogisticsOrderLine(models.Model):
+    # Retain the original FK target for stock receipts even after an approved removal.
+    objects = ActiveOrderLineManager()
+    all_objects = models.Manager()
+    removed_from_proforma = models.BooleanField(default=False, db_default=False, editable=False)
+
     commande = models.ForeignKey(
         LogisticsOrder,
         on_delete=models.CASCADE,

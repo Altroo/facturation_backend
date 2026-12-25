@@ -167,7 +167,7 @@ def _history_value(value):
     return str(value)
 
 
-def business_snapshot(order, *, include_lines=False):
+def business_snapshot(order, *, include_lines=False, original_line_ids=()):
     values = {field: _history_value(getattr(order, field)) for field in BUSINESS_FIELDS}
     responsible = order.responsable
     values["responsable"] = (
@@ -179,8 +179,8 @@ def business_snapshot(order, *, include_lines=False):
         order.condition_achat, (order.condition_achat,)
     )[0]
     if include_lines:
-        values["lignes"] = "\n".join(
-            f"{line.article_reference or line.article_id} : {line.designation} ; "
+        rows = {
+            line.pk: f"{line.article_reference or line.article_id} : {line.designation} ; "
             f"quantité {line.quantity} ; prix d’achat {purchase_price_text(line.prix_achat)} {line.devise_prix_achat}"
             + (
                 f" · {line.conditionnement['nom']} ({line.conditionnement['quantite']})"
@@ -191,10 +191,13 @@ def business_snapshot(order, *, include_lines=False):
                 if line.expected_emplacement_id
                 else ""
             )
-            for line in order.lignes.select_related("expected_emplacement").order_by(
-                "id"
-            )
-        )
+            for line in order.lignes.select_related("expected_emplacement").order_by("id")
+        }
+        # The review grid compares physical rows. Anchor each retained line to
+        # its original position, even when multiple rows use the same article.
+        aligned = [rows.pop(pk, "Ligne retirée") for pk in original_line_ids]
+        aligned.extend(rows.values())
+        values["lignes"] = "\n".join(" ".join(row.splitlines()) for row in aligned)
     return values
 
 

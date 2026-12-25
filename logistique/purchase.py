@@ -126,16 +126,6 @@ def proforma_condition_editable(order, installments):
     )
 
 
-def proforma_lines_editable(order, installments):
-    return (
-        proforma_total_editable(order, installments)
-        and not order.date_reelle
-        and not order.bon_reception_file
-        and not order.stock_receipts.exists()
-        and not any(line.received_quantity for line in order.lignes.all())
-    )
-
-
 def update_unsubmitted_purchase_total(order, total):
     # The purchase workflow holds the order lock. Recheck the installment state
     # at approval since accounting may have received a payment in the meantime.
@@ -510,7 +500,9 @@ def workflow_summary(order):
         "proforma_total_editable": proforma_total_editable(order, items),
         "proforma_condition_editable": proforma_condition_editable(order, items),
         "proforma_lines_editable": (
-            order.is_proforma_step_complete and proforma_lines_editable(order, items)
+            order.is_proforma_step_complete
+            and order.statut != "Clôture"
+            and order.statut_global != "Annulé"
         ),
         "paiements": payments,
         "conditions": [

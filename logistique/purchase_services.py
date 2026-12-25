@@ -7,7 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, cast
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -35,7 +35,6 @@ from .purchase import (
     create_purchase_schedule,
     payment_blocker,
     preparation_blocker,
-    proforma_lines_editable,
     revise_purchase_condition,
     update_unsubmitted_purchase_total,
     validate_purchase_transition,
@@ -230,13 +229,6 @@ def _apply_validated_proforma_lines(order, lines, removed_ids):
     if not (changes or additions or removed):
         return
 
-    installments = list(order.echeances_paiement.select_for_update().order_by("pk"))
-    if not proforma_lines_editable(order, installments) or (
-        removed and StockReceiptLine.objects.filter(logistics_line_id__in=removed).exists()
-    ):
-        raise ValidationError(
-            {"lignes": "Un paiement ou une réception est déjà engagé. Les articles ne peuvent plus être modifiés."}
-        )
     purchase_cost = sum(
         (data["quantity"] * data["prix_achat"]).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -252,14 +244,46 @@ def _apply_validated_proforma_lines(order, lines, removed_ids):
             {"lignes": "Le coût des articles dépasse le montant maximal autorisé."}
         )
     if removed:
-        order.lignes.filter(pk__in=removed).delete()
-    if additions:
-        activate_incoming(order, lines=_create_purchase_lines(order, additions, articles=articles))
+        # A receipt is a historical stock record. Keep its line accessible
+        # through the receipt, but exclude it from the revised purchase.
+        to_remove = order.lignes.filter(pk__in=removed)
+        to_remove.filter(receipt_lines__isnull=False).update(removed_from_proforma=True)
+        to_remove.filter(receipt_lines__isnull=True).delete()
+    new_lines = _create_purchase_lines(order, additions, articles=articles)
     for line, data in changes:
         line.quantity = data["quantity"]
         line.prix_achat = data["prix_achat"]
         line.conditionnement = data.get("conditionnement", line.conditionnement)
         line.save(update_fields=["quantity", "prix_achat", "total_achat", "conditionnement"])
+
+    _sync_receipt_after_line_edit(order)
+    if new_lines:
+        activate_incoming(order, lines=new_lines)
+
+
+def _sync_receipt_after_line_edit(order):
+    """Re-evaluate what is still expected without changing posted receipts."""
+    if not order.company.stock_management_enabled:
+        return
+    pending = order.lignes.filter(
+        article__type_article__iexact="produit", received_quantity__lt=F("quantity")
+    ).exists()
+    if pending:
+        if order.statut == "Livraison client":
+            raise ValidationError({
+                "lignes": "La livraison client est confirmée. La correction ne peut pas créer de nouvelles quantités à recevoir."
+            })
+        if order.statut == "Réception locale":
+            order.statut = "Dédouanement"
+            order.date_reelle = None
+    elif not order.date_reelle:
+        last_receipt = (
+            order.stock_receipts.filter(status=StockReceipt.STATUS_VALIDATED)
+            .order_by("-date_validated").values_list("date_validated", flat=True).first()
+        )
+        if last_receipt:
+            order.date_reelle = timezone.localdate(last_receipt)
+            order.statut = "Réception locale"
 
 
 def apply_purchase_action(order, request, approval, *, rollback_uploads):

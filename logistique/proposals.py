@@ -100,8 +100,21 @@ def state_for(order, data, *, include_schedule=False, include_line_ids=False):
     return _json(result)
 
 
-def display_values(order, data):
-    values = business_snapshot(order, include_lines="lignes" in data)
+def _line_commitments(order):
+    """An approver must see a fresh proposal if accounting or receipts progressed."""
+    return _json({
+        "payments": list(order.echeances_paiement.order_by("pk").values_list(
+            "pk", "demandee_le", "execution_enregistree_le", "paiement_valide_le", "montant_paye"
+        )),
+        "receipts": list(order.stock_receipts.order_by("pk").values_list("pk", "status")),
+        "received_on": order.date_reelle,
+    })
+
+
+def display_values(order, data, *, original_line_ids=()):
+    values = business_snapshot(
+        order, include_lines="lignes" in data, original_line_ids=original_line_ids
+    )
     if data.get("action") == "proforma" and ("montant_proforma_fournisseur" in data or "condition_achat" in data):
         triggers = {"advance": "Avance", "scheduled": "Paiement à échéance", "documentary": "Remise documentaire",
                     "shipment": "Après expédition", "receipt": "À la réception"}
@@ -214,11 +227,17 @@ def prepare_proposal(order, item, request, apply_action):
     try:
         with transaction.atomic():
             preview_order = apply_action(order, preview, item)
-            after = display_values(preview_order, data)
+            original_ids = []
             if data["action"] == "proforma" and order.is_supplier_purchase and "lignes_retirees" in data and isinstance(lines, list):
+                if order.is_proforma_step_complete:
+                    original_ids = [line["id"] for line in item.original_data["lignes"]]
                 default_locations = _new_article_locations(order, lines)
                 if default_locations:
                     item.original_data["emplacements_articles_ajoutes"] = default_locations
+            after = display_values(preview_order, data, original_line_ids=original_ids)
+            if original_ids:
+                added = sum("id" not in line for line in lines)
+                before["lignes"] += "\nNouvelle ligne" * added
             for field in files:
                 if getattr(preview_order, field).name == original_paths[field]:
                     raise ValidationError(
@@ -280,6 +299,8 @@ def prepare_proposal(order, item, request, apply_action):
         item.refresh_from_db(fields=["statut", "applied_at"])
         for uploaded in files.values():
             uploaded.seek(0)
+    if data["action"] == "proforma" and any(change["field"] == "lignes" for change in item.changes):
+        item.original_data["engagements_lignes"] = _line_commitments(order)
     item.proposed_data = _json(data)
     item.save(update_fields=["proposed_data", "original_data", "changes"])
     stored = []
@@ -329,6 +350,12 @@ def apply_proposal(order, item, request, apply_action):
     )
     if "emplacements_articles_ajoutes" in item.original_data:
         current["emplacements_articles_ajoutes"] = _new_article_locations(order, data["lignes"])
+    if "engagements_lignes" in item.original_data:
+        current["engagements_lignes"] = _line_commitments(order)
+        if current["engagements_lignes"] != item.original_data["engagements_lignes"]:
+            raise ValidationError({
+                "lignes": "Un paiement ou une réception a changé depuis la proposition. Refusez-la et demandez une nouvelle proposition."
+            })
     if current != item.original_data:
         raise ValidationError(
             {

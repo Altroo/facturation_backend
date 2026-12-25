@@ -71,6 +71,7 @@ def _stock_fields(queryset):
         LogisticsOrderLine.objects.filter(
             commande__company_id=OuterRef("company_id"),
             commande__statut_commande_lancement="Terminée",
+            quantity__gt=F("received_quantity"),
             expected_emplacement_id=OuterRef("emplacement_id"),
             article_id=OuterRef("article_id"),
         )
