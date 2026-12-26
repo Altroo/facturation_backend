@@ -86,6 +86,10 @@ def _payments_unsubmitted(order, installments):
         order.statut_paiement == "Non demandé"
         and order.demande_paiement_email_statut == "Non demandé"
         and not order.paiement_assigne_a_id
+        and not (
+            order.condition_achat == "advance30_lc70"
+            and hasattr(order, "credit_documentaire")
+        )
         and not any(
             item.demandee_le
             or item.execution_enregistree_le
@@ -227,6 +231,13 @@ def payment_blocker(order, installment):
         return "Validez d’abord la proforma fournisseur."
     if order.statut_global == "Annulé":
         return "Rouvrez le dossier pour poursuivre."
+    if (
+        order.condition_achat == "advance30_lc70"
+        and installment.declencheur != "advance"
+    ):
+        credit = getattr(order, "credit_documentaire", None)
+        if credit and not credit.ouvert_le:
+            return "En attente de l’accusé d’ouverture du crédit documentaire."
     if installment.declencheur == "documentary" and not (
         order.date_arrivee_maroc and order.documents_remis_banque_le
     ):
@@ -243,6 +254,8 @@ def preparation_blocker(order):
         return "Validez d’abord la proforma fournisseur."
     for item in order.echeances_paiement.all():
         if item.demandee_le and not item.paiement_valide_le:
+            if item.justificatif_facultatif:
+                return "Attendez la validation du paiement par le comptable."
             return "Attendez la validation du paiement et de son justificatif par le comptable."
         if item.declencheur == "advance" and not item.paiement_valide_le:
             return "Faites valider l’avance et son justificatif par le comptable."

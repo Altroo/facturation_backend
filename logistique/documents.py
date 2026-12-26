@@ -150,6 +150,14 @@ def dossier_documents(order, request=None):
             document.etape,
             document.get_etape_display(),
         )
+    credit = getattr(order, "credit_documentaire", None)
+    if credit and credit.accuse_ouverture_file:
+        add(
+            "accuse_ouverture_file",
+            credit.accuse_ouverture_file.name,
+            "credit_documentaire",
+            "Crédit documentaire · Accusé d’ouverture",
+        )
     for item in order.echeances_paiement.all():
         step, label = (
             ("paiement", "Avance et comptabilité")

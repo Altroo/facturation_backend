@@ -87,7 +87,13 @@ class LogisticsOrderListCreateView(CompanyAccessMixin, APIView):
         self._check_company_access(request, company_id)
         queryset = (
             LogisticsOrder.objects.filter(company_id=company_id)
-            .select_related("company", "marque", "responsable", "created_by_user")
+            .select_related(
+                "company",
+                "marque",
+                "responsable",
+                "created_by_user",
+                "credit_documentaire",
+            )
             .prefetch_related(
                 "marques",
                 "proformas",
@@ -1006,16 +1012,30 @@ class LogisticsPaymentValidateView(CompanyAccessMixin, APIView):
             raise ValidationError(
                 {"paiement": _("Enregistrez d'abord l'exécution du paiement.")}
             )
+        # An opening may have been requested after the balance was executed.
+        if order.is_supplier_purchase and order.condition_achat == "advance30_lc70":
+            reason = payment_blocker(order, installment)
+            if reason:
+                raise ValidationError({"paiement": reason})
         old_status = order.statut_paiement
-        installment.justificatif_file = data["swift_file"]
+        proof = data.get("swift_file")
+        if not proof and not (
+            order.is_supplier_purchase and installment.justificatif_facultatif
+        ):
+            raise ValidationError(
+                {"swift_file": _("Joignez le justificatif bancaire.")}
+            )
+        if proof:
+            installment.justificatif_file = proof
         installment.paiement_valide_le = timezone.now()
         installment.paiement_valide_par = request.user
         installment.statut_traitement = "Paiement validé"
         installment.save()
         clear_payment_installment_cache(order)
 
-        order.swift_file = data["swift_file"]
-        order.date_upload_swift = timezone.now()
+        if proof:
+            order.swift_file = proof
+            order.date_upload_swift = timezone.now()
         remaining_balance = order.solde_restant
         if remaining_balance == 0:
             order.statut_paiement = "Validé"

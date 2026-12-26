@@ -442,7 +442,7 @@ def notify_logistics_responsible(order, message):
     )
 
 
-def assign_payment_task(order):
+def get_accountant(order):
     membership = (
         Membership.objects.filter(
             company_id=order.company_id,
@@ -462,9 +462,14 @@ def assign_payment_task(order):
                 )
             }
         )
-    order.paiement_assigne_a = membership.user
+    return membership.user
+
+
+def assign_payment_task(order):
+    accountant = get_accountant(order)
+    order.paiement_assigne_a = accountant
     Notification.objects.create(
-        user=membership.user,
+        user=accountant,
         title=_("Effectuer le paiement fournisseur"),
         message=_("Le dossier import %(reference)s est prêt pour paiement.")
         % {"reference": order.numero_commande},
@@ -472,4 +477,4 @@ def assign_payment_task(order):
         object_id=order.id,
         target_url=f"/dashboard/logistique/{order.id}?company_id={order.company_id}",
     )
-    return membership.user
+    return accountant

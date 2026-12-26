@@ -26,6 +26,7 @@ def get_order(pk, *, for_update=False):
                 "proforma_validee_par",
                 "paiement_valide_par",
                 "paiement_assigne_a",
+                "credit_documentaire__comptable",
             )
             .prefetch_related(
                 "marques",

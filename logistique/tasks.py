@@ -11,7 +11,11 @@ from account.models import Membership
 from core.constants import ROLE_COMPTABLE
 from facturation_backend.celery_conf import app
 
-from .models import LogisticsOrder, LogisticsPaymentInstallment
+from .models import (
+    LogisticsDocumentaryCredit,
+    LogisticsOrder,
+    LogisticsPaymentInstallment,
+)
 from .pdf import build_accounting_payment_pdf
 
 logger = get_task_logger(__name__)
@@ -579,10 +583,23 @@ def deliver_purchase_creator_email(installment_id):
         try:
             message = EmailMessage(
                 subject=f"Paiement validé : {order.numero_commande}",
-                body="\n".join(["Bonjour,", "", f"Le comptable a validé le paiement de {item.montant_paye:.2f} {item.devise} pour le dossier {order.numero_commande}.",
-                    f"Fournisseur : {order.fournisseur}", f"Solde restant : {order.solde_restant:.2f} {item.devise}",
-                    "Vous pouvez transmettre le justificatif au fournisseur.", f"Dossier : {_dossier_url(order)}"]),
-                to=[creator.email])
+                body="\n".join(
+                    [
+                        "Bonjour,",
+                        "",
+                        f"Le comptable a validé le paiement de {item.montant_paye:.2f} {item.devise} pour le dossier {order.numero_commande}.",
+                        f"Fournisseur : {order.fournisseur}",
+                        f"Solde restant : {order.solde_restant:.2f} {item.devise}",
+                        (
+                            "Vous pouvez transmettre le justificatif au fournisseur."
+                            if item.justificatif_file
+                            else "Aucun justificatif bancaire n’est requis pour cette remise documentaire."
+                        ),
+                        f"Dossier : {_dossier_url(order)}",
+                    ]
+                ),
+                to=[creator.email],
+            )
             _attach_file(message, item.justificatif_file)
             if message.send() != 1:
                 raise RuntimeError("Notification non envoyée")
@@ -595,3 +612,56 @@ def deliver_purchase_creator_email(installment_id):
         item.notification_createur_erreur = ""
         item.save(update_fields=["notification_createur_envoyee_le", "notification_createur_erreur"])
         return True
+
+
+@app.task(
+    serializer="json", autoretry_for=(Exception,), retry_backoff=True, max_retries=3
+)
+def deliver_documentary_credit_email(credit_id, opened):
+    """Only notify internal users. The supplier handoff is confirmed manually."""
+    credit = (
+        LogisticsDocumentaryCredit.objects.select_related(
+            "commande__created_by_user", "commande__responsable", "comptable"
+        )
+        .filter(pk=credit_id)
+        .first()
+    )
+    if not credit or bool(credit.ouvert_le) != opened or credit.transmis_fournisseur_le:
+        return False
+    order = credit.commande
+    if order.statut_global == "Annulé" or order.statut == "Clôture":
+        return False
+    recipient = (
+        (order.created_by_user or order.responsable) if opened else credit.comptable
+    )
+    if not recipient or not recipient.is_active or not recipient.email:
+        return False
+    members = Membership.objects.filter(company_id=order.company_id, user=recipient)
+    if not opened:
+        members = members.filter(role__name=ROLE_COMPTABLE)
+    if not members.exists():
+        return False
+    subject = (
+        "Crédit documentaire ouvert"
+        if opened
+        else "Demande d’ouverture de crédit documentaire"
+    )
+    instruction = (
+        "Veuillez transmettre l’accusé d’ouverture ci-joint au fournisseur et confirmer l’envoi dans le dossier."
+        if opened
+        else "Veuillez ouvrir le crédit documentaire et joindre l’accusé d’ouverture dans le dossier. "
+        "L’avance de 30 % est traitée séparément."
+    )
+    message = EmailMessage(
+        subject=f"{subject} : {order.numero_commande}",
+        body=f"Bonjour,\n\n{instruction}\nFournisseur : {order.fournisseur}\nDossier : {_dossier_url(order)}",
+        to=[recipient.email],
+    )
+    if opened:
+        _attach_file(message, credit.accuse_ouverture_file)
+    else:
+        _attach_file(message, order.proforma_fournisseur_file)
+        _attach_file(message, order.titre_importation_file)
+    if message.send() != 1:
+        raise RuntimeError("Notification de crédit documentaire non envoyée.")
+    return True

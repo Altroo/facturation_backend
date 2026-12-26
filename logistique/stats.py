@@ -28,9 +28,11 @@ def _month_start_datetime(date_value):
 
 def get_logistics_stats(company_id):
     base = LogisticsOrder.objects.filter(company_id=company_id)
-    global_status_counts = Counter(
-        order.calculate_global_status() for order in base.iterator()
-    )
+    global_status_counts = Counter()
+    missing_swift = 0
+    for order in base.prefetch_related("echeances_paiement").iterator(chunk_size=500):
+        global_status_counts[order.calculate_global_status()] += 1
+        missing_swift += order.has_missing_swift
     today = timezone.localdate()
     current_month = today.replace(day=1)
     months = [_add_months(current_month, offset) for offset in range(-5, 1)]
@@ -85,9 +87,7 @@ def get_logistics_stats(company_id):
         "couts_logistiques": base.aggregate(
             total=Coalesce(Sum("cout_total"), Decimal("0"), output_field=_money_field())
         )["total"],
-        "swift_manquant": base.filter(statut_paiement="Validé")
-        .filter(Q(swift_file="") | Q(swift_file__isnull=True))
-        .count(),
+        "swift_manquant": missing_swift,
         "documents_non_recus": base.filter(
             statut__in=["Documents originaux", "Transit"],
         )

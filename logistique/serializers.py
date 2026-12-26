@@ -17,6 +17,7 @@ from .models import (
     LogisticsOrder,
     LogisticsOrderEvent,
     LogisticsOrderLine,
+    LogisticsDocumentaryCredit,
     LogisticsPaymentInstallment,
     LogisticsProcessNote,
     LogisticsSupplier,
@@ -200,6 +201,38 @@ class LogisticsOrderEventSerializer(serializers.ModelSerializer):
         return _user_display_name(obj.user)
 
 
+class DocumentaryCreditSerializer(serializers.ModelSerializer):
+    comptable_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = LogisticsDocumentaryCredit
+        fields = [
+            "demande_le",
+            "demande_par",
+            "comptable",
+            "comptable_name",
+            "ouvert_le",
+            "ouvert_par",
+            "accuse_ouverture_file",
+            "transmis_fournisseur_le",
+            "transmis_par",
+        ]
+        read_only_fields = fields
+
+    @staticmethod
+    def get_comptable_name(credit):
+        return _user_display_name(credit.comptable)
+
+
+class CreditOpeningSerializer(serializers.Serializer):
+    accuse_ouverture_file = serializers.FileField(
+        validators=[validate_logistics_document],
+        error_messages={
+            "required": "Joignez l’accusé d’ouverture du crédit documentaire."
+        },
+    )
+
+
 class LogisticsPaymentInstallmentSerializer(serializers.ModelSerializer):
     execution_enregistree_par_name = serializers.SerializerMethodField()
     paiement_valide_par_name = serializers.SerializerMethodField()
@@ -225,6 +258,7 @@ class LogisticsPaymentInstallmentSerializer(serializers.ModelSerializer):
             "methode_paiement",
             "commentaire",
             "justificatif_file",
+            "justificatif_facultatif",
             "execution_enregistree_le",
             "execution_enregistree_par",
             "execution_enregistree_par_name",
@@ -671,6 +705,7 @@ class LogisticsOrderListSerializer(LogisticsOrderBaseSerializer):
 
 
 class LogisticsOrderDetailSerializer(LogisticsOrderBaseSerializer):
+    credit_documentaire = DocumentaryCreditSerializer(read_only=True, allow_null=True)
     lignes = LogisticsOrderLineSerializer(many=True, read_only=True)
     events = LogisticsOrderEventSerializer(many=True, read_only=True)
     proformas_detail = serializers.SerializerMethodField()
@@ -751,6 +786,7 @@ class LogisticsOrderDetailSerializer(LogisticsOrderBaseSerializer):
             "events",
             "proformas_detail",
             "echeancier_paiement",
+            "credit_documentaire",
             "process_notes",
             "receptions",
             "change_requests",
@@ -761,6 +797,7 @@ class LogisticsOrderDetailSerializer(LogisticsOrderBaseSerializer):
             "events",
             "proformas_detail",
             "echeancier_paiement",
+            "credit_documentaire",
             "process_notes",
             "receptions",
         ]
@@ -1189,11 +1226,9 @@ class LogisticsPaymentExecutionSerializer(LogisticsPaymentInstallmentActionSeria
 
 
 class LogisticsPaymentValidationSerializer(LogisticsPaymentInstallmentActionSerializer):
-    swift_file = serializers.FileField(required=True, allow_null=False)
-
-    @staticmethod
-    def validate_swift_file(value):
-        return validate_logistics_document(value)
+    swift_file = serializers.FileField(
+        required=False, allow_null=True, validators=[validate_logistics_document]
+    )
 
 
 class LogisticsPaymentRejectSerializer(serializers.Serializer):

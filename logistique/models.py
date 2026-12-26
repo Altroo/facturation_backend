@@ -641,7 +641,12 @@ class LogisticsOrder(models.Model):
 
     @property
     def has_missing_swift(self):
-        return self.statut_paiement == "Validé" and not self.swift_file
+        if self.statut_paiement != "Validé" or self.swift_file:
+            return False
+        if self.is_supplier_purchase:
+            items = list(self.echeances_paiement.all())
+            return not items or any(not item.justificatif_facultatif for item in items)
+        return True
 
     @property
     def solde_restant(self):
@@ -959,7 +964,40 @@ class LogisticsSupportingDocument(models.Model):
         ordering = ("pk",)
 
 
+class LogisticsDocumentaryCredit(models.Model):
+    """Opening a credit does not execute or reserve a payment installment."""
+
+    commande = models.OneToOneField(
+        LogisticsOrder, on_delete=models.CASCADE, related_name="credit_documentaire"
+    )
+    demande_le = models.DateTimeField(auto_now_add=True)
+    demande_par = models.ForeignKey(
+        CustomUser, on_delete=models.SET_NULL, null=True, related_name="+"
+    )
+    comptable = models.ForeignKey(
+        CustomUser, on_delete=models.SET_NULL, null=True, related_name="+"
+    )
+    ouvert_le = models.DateTimeField(null=True, blank=True)
+    ouvert_par = models.ForeignKey(
+        CustomUser, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    accuse_ouverture_file = models.FileField(
+        upload_to=get_logistique_document_path, max_length=1000, blank=True
+    )
+    transmis_fournisseur_le = models.DateTimeField(null=True, blank=True)
+    transmis_par = models.ForeignKey(
+        CustomUser, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+
+
 class LogisticsPaymentInstallment(models.Model):
+    @property
+    def justificatif_facultatif(self):
+        return (
+            self.declencheur == "documentary"
+            and self.methode_paiement == "Remise documentaire"
+        )
+
     commande = models.ForeignKey(
         LogisticsOrder,
         on_delete=models.CASCADE,

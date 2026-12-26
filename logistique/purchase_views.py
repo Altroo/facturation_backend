@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 from core.views import CompanyAccessMixin
 
 from .corrections import authorize_step, handle_change_request
+from .documentary_credit import CREDIT_ACTIONS, apply_credit_action
 from .import_title import extract_import_title
 from .permissions import can_manage_logistics
 from .purchase import (
@@ -41,7 +42,16 @@ class PurchaseWorkflowView(CompanyAccessMixin, APIView):
         apply_action = partial(apply_purchase_action, rollback_uploads=rollback_uploads)
         order = get_order(pk, for_update=True)
         self._check_company_access(request, order.company_id)
-        deciding = request.data.get("action") in {
+        action = request.data.get("action")
+        if action in CREDIT_ACTIONS:
+            ensure_order_active(order)
+            apply_credit_action(order, request, rollback_uploads)
+            return Response(
+                LogisticsOrderDetailSerializer(
+                    get_order(pk), context={"request": request}
+                ).data
+            )
+        deciding = action in {
             "approuver_modification",
             "refuser_modification",
         }
@@ -52,7 +62,6 @@ class PurchaseWorkflowView(CompanyAccessMixin, APIView):
                 "Vous n’avez pas les droits pour modifier ce dossier."
             )
         ensure_order_active(order)
-        action = request.data.get("action")
         if action in {
             "demander_modification",
             "approuver_modification",
