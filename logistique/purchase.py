@@ -525,7 +525,7 @@ def workflow_summary(order):
 
 
 PROGRESS_FIELDS = {
-    "production": {"date_expedition_prevue", "confirmer_production"},
+    "production": {"date_debut_production", "date_expedition_prevue", "confirmer_production"},
     "expedition": {
         ORIGINAL_DOCUMENT_FILES,
         SUPPORTING_DOCUMENT_FILES,

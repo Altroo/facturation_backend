@@ -83,7 +83,15 @@ def test_accountant_validation_and_forwarded_proof_gate_next_stage(purchase_cont
     item = order.echeances_paiement.get()
     item.demandee_le = timezone.now()
     item.save()
-    response = purchase_post(ctx, order, "progression", etape="production", confirmer_production=True, date_expedition_prevue=timezone.localdate().isoformat())
+    response = purchase_post(
+        ctx,
+        order,
+        "progression",
+        etape="production",
+        confirmer_production=True,
+        date_debut_production=timezone.localdate().isoformat(),
+        date_expedition_prevue=timezone.localdate().isoformat(),
+    )
     assert response.status_code == 400
     item.paiement_valide_le = timezone.now()
     item.save()
@@ -91,7 +99,15 @@ def test_accountant_validation_and_forwarded_proof_gate_next_stage(purchase_cont
     item.preuve_envoyee_fournisseur_le = timezone.now()
     item.save()
     assert purchase_steps(order)[1] == "production"
-    response = purchase_post(ctx, order, "progression", etape="production", confirmer_production=True, date_expedition_prevue=timezone.localdate().isoformat())
+    response = purchase_post(
+        ctx,
+        order,
+        "progression",
+        etape="production",
+        confirmer_production=True,
+        date_debut_production=timezone.localdate().isoformat(),
+        date_expedition_prevue=timezone.localdate().isoformat(),
+    )
     assert response.status_code == 200, response.data
     assert response.data["workflow"]["etape_courante"] == "expedition"
 

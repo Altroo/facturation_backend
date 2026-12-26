@@ -61,6 +61,7 @@ def can_adopt_supplier_workflow(order):
         "swift_envoye_fournisseur_le",
         "paiement_confirme_reception_le",
         "paiement_confirme_reception_par_id",
+        "date_debut_production",
         "production_confirmee_le",
         "date_expedition_reelle",
         "date_arrivee_maroc",

@@ -298,6 +298,7 @@ class LogisticsOrder(models.Model):
     legacy_source_snapshot = models.JSONField(default=dict, blank=True, editable=False)
     condition_achat = models.CharField(max_length=32, blank=True, default="")
     date_commande_client = models.DateField(null=True, blank=True)
+    date_debut_production = models.DateField(null=True, blank=True)
     date_expedition_prevue = models.DateField(null=True, blank=True)
     production_confirmee_le = models.DateTimeField(null=True, blank=True)
     date_expedition_reelle = models.DateField(null=True, blank=True)

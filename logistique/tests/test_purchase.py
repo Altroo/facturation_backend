@@ -261,6 +261,7 @@ def test_production_requires_validated_and_forwarded_advance_only(purchase_conte
     order = validated_dossier(ctx, condition="advance30_lc70")
     data = {
         "confirmer_production": True,
+        "date_debut_production": timezone.localdate().isoformat(),
         "date_expedition_prevue": (
             timezone.localdate() + timedelta(days=10)
         ).isoformat(),
@@ -291,6 +292,7 @@ def test_deferred_conditions_allow_production_without_payment(
         order,
         "progression",
         confirmer_production=True,
+        date_debut_production=timezone.localdate().isoformat(),
         date_expedition_prevue=(timezone.localdate() + timedelta(days=2)).isoformat(),
     )
     assert response.status_code == 200, response.data
@@ -447,6 +449,7 @@ def test_partial_receipts_and_service_lines_preserve_stock_and_completion(
         order,
         "progression",
         confirmer_production=True,
+        date_debut_production=timezone.localdate().isoformat(),
         date_expedition_prevue=(timezone.localdate() + timedelta(days=2)).isoformat(),
     )
     assert result.status_code == 200, result.data
@@ -507,6 +510,7 @@ def test_postponing_an_overdue_shipment_requires_an_explanation(purchase_context
     ctx = purchase_context
     order = validated_dossier(ctx, condition="documentary100")
     order.production_confirmee_le = timezone.now()
+    order.date_debut_production = timezone.localdate() - timedelta(days=3)
     order.date_expedition_prevue = timezone.localdate() - timedelta(days=1)
     order.statut = "Production"
     order.save()

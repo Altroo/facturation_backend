@@ -242,6 +242,7 @@ class PurchaseProgressSerializer(serializers.Serializer):
     bon_reception_file = serializers.FileField(
         required=False, validators=[validate_logistics_document]
     )
+    date_debut_production = serializers.DateField(required=False, allow_null=True)
     date_expedition_prevue = serializers.DateField(required=False, allow_null=True)
     confirmer_production = serializers.BooleanField(required=False)
     date_expedition_reelle = serializers.DateField(required=False, allow_null=True)
@@ -329,6 +330,43 @@ class PurchaseProgressSerializer(serializers.Serializer):
                 )
         planned = attrs.get("date_expedition_prevue", order.date_expedition_prevue)
         shipped = attrs.get("date_expedition_reelle", order.date_expedition_reelle)
+        start = attrs.get("date_debut_production", order.date_debut_production)
+        # Older dossiers have a confirmation timestamp but no known supplier start.
+        # Require the business date when confirming or correcting preparation only.
+        editing_preparation = (
+            "date_expedition_prevue" in attrs or "date_debut_production" in attrs
+        )
+        if not start and (
+            attrs.get("confirmer_production")
+            or (order.production_confirmee_le and editing_preparation)
+        ):
+            raise serializers.ValidationError(
+                {"date_debut_production": "Renseignez la date de début de production."}
+            )
+        if start and start > today:
+            raise serializers.ValidationError(
+                {
+                    "date_debut_production": "Le début de production ne peut pas être dans le futur."
+                }
+            )
+        if start and planned and planned < start:
+            raise serializers.ValidationError(
+                {
+                    "date_expedition_prevue": "La date d’expédition prévue ne peut pas précéder le début de production."
+                }
+            )
+        if start and shipped and shipped < start:
+            if editing_preparation:
+                raise serializers.ValidationError(
+                    {
+                        "date_debut_production": "Le début de production ne peut pas être postérieur à l’expédition réelle."
+                    }
+                )
+            raise serializers.ValidationError(
+                {
+                    "date_expedition_reelle": "La date réelle d’expédition ne peut pas précéder le début de production."
+                }
+            )
         old_plan_overdue = bool(
             order.date_expedition_prevue
             and order.date_expedition_prevue < today

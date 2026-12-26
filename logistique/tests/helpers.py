@@ -193,6 +193,7 @@ def ready_for_shipping(ctx, **overrides):
         order,
         "progression",
         confirmer_production=True,
+        date_debut_production=timezone.localdate().isoformat(),
         date_expedition_prevue=(timezone.localdate() + timedelta(days=2)).isoformat(),
     )
     assert result.status_code == 200, result.data
