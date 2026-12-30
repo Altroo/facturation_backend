@@ -11,6 +11,7 @@ from account.models import Membership
 from core.constants import CURRENCY_CHOICES
 from parameter.models import Marque
 
+from .attachment_limits import DOCUMENT_FILE_SIZE_ERROR, MAX_DOCUMENT_FILE_SIZE
 from .compatibility import can_adopt_supplier_workflow
 from .history import event_value_dates
 from .models import (
@@ -44,7 +45,6 @@ ALLOWED_DOCUMENT_CONTENT_TYPES = {
     "image/jpeg",
     "image/png",
 }
-MAX_DOCUMENT_FILE_SIZE = 10 * 1024 * 1024
 
 LOGISTICS_IMPORT_TITLE_FIELDS = frozenset(
     {
@@ -66,7 +66,7 @@ LOGISTICS_IMPORT_TITLE_FIELDS = frozenset(
 
 def validate_logistics_document(file_obj):
     if file_obj.size > MAX_DOCUMENT_FILE_SIZE:
-        raise serializers.ValidationError(_("Le fichier ne doit pas dépasser 10 Mo."))
+        raise serializers.ValidationError(DOCUMENT_FILE_SIZE_ERROR)
     extension = Path(file_obj.name).suffix.lower()
     if extension not in ALLOWED_DOCUMENT_EXTENSIONS:
         raise serializers.ValidationError(_("Format de fichier non autorisé."))
@@ -1269,7 +1269,6 @@ class LogisticsSupplierProformaReviewSerializer(serializers.Serializer):
         "image/jpeg",
         "image/png",
     }
-    MAX_FILE_SIZE = 10 * 1024 * 1024
 
     action = serializers.ChoiceField(
         choices=["control", "request_correction", "validate", "reject"]
@@ -1308,10 +1307,8 @@ class LogisticsSupplierProformaReviewSerializer(serializers.Serializer):
         content_type = getattr(value, "content_type", "")
         if content_type and content_type not in self.ALLOWED_CONTENT_TYPES:
             raise serializers.ValidationError(_("Type de fichier non autorisé."))
-        if value.size > self.MAX_FILE_SIZE:
-            raise serializers.ValidationError(
-                _("Le fichier ne doit pas dépasser 10 Mo.")
-            )
+        if value.size > MAX_DOCUMENT_FILE_SIZE:
+            raise serializers.ValidationError(DOCUMENT_FILE_SIZE_ERROR)
         return value
 
     def validate(self, attrs):

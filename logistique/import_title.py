@@ -17,7 +17,8 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-MAX_FILE_SIZE = 10 * 1024 * 1024
+from .attachment_limits import DOCUMENT_FILE_SIZE_ERROR, MAX_DOCUMENT_FILE_SIZE
+
 MAX_PAGES = 5
 MAX_TEXT_SIZE = 256 * 1024
 MAX_IMAGE_PIXELS = 25_000_000
@@ -409,7 +410,7 @@ def _decode_image(data, suffix, directory, deadline, Image):
 def extract_import_title(file):
     """Suggest import-title values; never save anything or invoke a remote service.
 
-    Uploads are limited to 10 MB, PDFs to five pages, and local commands to a
+    Uploads are limited to 20 MB, PDFs to five pages, and local commands to a
     shared deadline. The upload is rewound even if extraction fails.
     """
     return extract_document_fields(file, parse_text=parse_import_title_text)
@@ -423,14 +424,14 @@ def extract_document_fields(file, *, parse_text, max_pages=MAX_PAGES):
             raise _ExtractionError(
                 "La lecture automatique accepte les fichiers PDF, PNG et JPEG."
             )
-        if getattr(file, "size", 0) > MAX_FILE_SIZE:
-            raise _ExtractionError("Le fichier ne doit pas dépasser 10 Mo.")
+        if getattr(file, "size", 0) > MAX_DOCUMENT_FILE_SIZE:
+            raise _ExtractionError(str(DOCUMENT_FILE_SIZE_ERROR))
         file.seek(0)
-        data = file.read(MAX_FILE_SIZE + 1)
+        data = file.read(MAX_DOCUMENT_FILE_SIZE + 1)
         if not isinstance(data, bytes) or not data:
             raise _ExtractionError("Le fichier est vide ou illisible.")
-        if len(data) > MAX_FILE_SIZE:
-            raise _ExtractionError("Le fichier ne doit pas dépasser 10 Mo.")
+        if len(data) > MAX_DOCUMENT_FILE_SIZE:
+            raise _ExtractionError(str(DOCUMENT_FILE_SIZE_ERROR))
         if suffix == ".pdf" and not data.startswith(b"%PDF-"):
             raise _ExtractionError("Le contenu du fichier n'est pas un PDF valide.")
         deadline = time.monotonic() + EXTRACTION_TIMEOUT

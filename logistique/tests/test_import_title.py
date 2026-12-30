@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from logistique.attachment_limits import MAX_DOCUMENT_FILE_SIZE
 from logistique.import_title import (
-    MAX_FILE_SIZE,
     _parse_amount,
     _parse_date,
     extract_import_title,
@@ -227,10 +227,19 @@ class ImportTitleExtractionTests(unittest.TestCase):
         render = next(args for args in calls if args[0] == "pdftoppm")
         self.assertIn("2000", render)
 
+    def test_extraction_accepts_a_20_mb_pdf(self):
+        header = b"%PDF-1.4\n"
+        file = upload(header + b" " * (20 * 1024 * 1024 - len(header)))
+        with patch("logistique.import_title._pdf_text", return_value=FRENCH_TITLE):
+            self.assertEqual(
+                extract_import_title(file), parse_import_title_text(FRENCH_TITLE)
+            )
+        self.assertEqual(file.tell(), 0)
+
     def test_oversize_unsupported_empty_and_fake_pdf_never_spawn_commands(self):
         large = upload()
-        large.size = MAX_FILE_SIZE + 1
-        actual_large = upload(b"%PDF-" + b"x" * MAX_FILE_SIZE)
+        large.size = MAX_DOCUMENT_FILE_SIZE + 1
+        actual_large = upload(b"%PDF-" + b"x" * MAX_DOCUMENT_FILE_SIZE)
         for file in [
             large,
             actual_large,
