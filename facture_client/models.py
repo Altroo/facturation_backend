@@ -135,6 +135,7 @@ class FactureClient(BaseDeviFactureDocument):
             date_echeance=self.date_echeance,
             numero_bon_commande_client=self.numero_bon_commande_client,
             mode_paiement=self.mode_paiement,
+            titre=self.titre,
             remarque=self.remarque,
             statut="Brouillon",
             total_ht=self.total_ht,

@@ -254,6 +254,7 @@ class FactureAvoirFromFactureView(APIView):
                 "mode_paiement": facture.mode_paiement_id,
                 "date_avoir": timezone.localdate(),
                 "numero_bon_commande_client": facture.numero_bon_commande_client,
+                "titre": facture.titre,
                 "fournisseur": facture.fournisseur,
                 "fournisseur_email": facture.fournisseur_email,
                 "devise": facture.devise,
@@ -334,6 +335,7 @@ class FactureAvoirPDFGenerator(BasePDFGenerator):
         elements.append(Spacer(1, 0.7 * cm))
         show_remise = self._should_show_remise()
         show_unite = self._should_show_unite()
+        elements.extend(self._document_title_elements())
         elements.append(
             self._build_standard_articles_table(
                 show_remise=show_remise, show_unite=show_unite

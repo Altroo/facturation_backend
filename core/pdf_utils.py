@@ -340,6 +340,14 @@ class BasePDFGenerator:
         self.styles = getSampleStyleSheet()
         self._setup_translations()
         self._setup_custom_styles()
+        self.styles.add(
+            ParagraphStyle(
+                "DocumentTitle",
+                parent=self.styles["CustomNormal"],
+                keepWithNext=True,
+                spaceAfter=0.25 * cm,
+            )
+        )
         self._text_translations = {}
 
     def _should_show_remise(self) -> bool:
@@ -382,6 +390,7 @@ class BasePDFGenerator:
                 "RIB_Account": "RIB Compte",
                 "Delivered_By": "Livré par",
                 "Recipient": "DESTINATAIRE",
+                "Document_Title": "Titre :",
                 "Remarks": "Remarques",
                 "Payment_Terms": "Termes de paiement",
                 "Page": "Page",
@@ -486,6 +495,7 @@ class BasePDFGenerator:
                 "RIB_Account": "Bank Account",
                 "Delivered_By": "Delivered By",
                 "Recipient": "RECIPIENT",
+                "Document_Title": "Title:",
                 "Remarks": "Remarks",
                 "Payment_Terms": "Payment terms",
                 "Page": "Page",
@@ -601,6 +611,17 @@ class BasePDFGenerator:
             if isinstance(value, str)
             else value
         )
+
+    def _document_title_elements(self) -> list[Paragraph]:
+        title = getattr(self.document, "titre", "")
+        if not title or not title.strip():
+            return []
+        return [
+            Paragraph(
+                f"<b>{self._('Document_Title')}</b> {format_multiline_pdf_text(self._text(title).strip())}",
+                self.styles["DocumentTitle"],
+            )
+        ]
 
     def _amount_words(self, amount, currency="MAD"):
         if self.language == "nl":
@@ -1856,6 +1877,7 @@ class BasePDFGenerator:
         )
         elements.append(date_table)
         elements.append(Spacer(1, 0.8 * cm))
+        elements.extend(self._document_title_elements())
         elements.append(self._build_nectar_articles_table())
         elements.append(Spacer(1, 0.35 * cm))
         elements.append(self._build_nectar_totals_table())

@@ -16,7 +16,7 @@ from .models import PdfTextTranslation
 logger = logging.getLogger(__name__)
 LANGUAGES = ("fr", "en", "nl")
 ENGINE_REVISION = 2
-TEXT_FIELDS = ("remarque", "termes_paiement", "libelle", "conditions_paiement")
+TEXT_FIELDS = ("titre", "remarque", "termes_paiement", "libelle", "conditions_paiement")
 SOURCE_MODELS = {
     "article.Article": (
         "designation",
@@ -27,26 +27,29 @@ SOURCE_MODELS = {
     ),
     "parameter.Unite": ("nom", "company_id"),
     "parameter.ModePaiement": ("nom", "company_id"),
-    "devi.Devi": ("remarque", "client_id", "company_id"),
+    "devi.Devi": ("titre", "remarque", "client_id", "company_id"),
     "facture_client.FactureClient": (
+        "titre",
         "remarque",
         "termes_paiement",
         "client_id",
         "company_id",
     ),
     "facture_proforma.FactureProForma": (
+        "titre",
         "remarque",
         "termes_paiement",
         "client_id",
         "company_id",
     ),
     "facture_avoir.FactureAvoir": (
+        "titre",
         "remarque",
         "motif_avoir",
         "client_id",
         "company_id",
     ),
-    "bon_de_livraison.BonDeLivraison": ("remarque", "client_id", "company_id"),
+    "bon_de_livraison.BonDeLivraison": ("titre", "remarque", "client_id", "company_id"),
     "reglement.Reglement": ("libelle", "mode_reglement_id", "facture_client_id"),
 }
 DEPENDENCY_MODELS = {

@@ -27,6 +27,7 @@ NL = {
     "RIB_Account": "Bankrekening",
     "Delivered_By": "Geleverd door",
     "Recipient": "ONTVANGER",
+    "Document_Title": "Titel:",
     "Remarks": "Opmerkingen",
     "Remark": "Opmerking",
     "Reference": "Referentie",

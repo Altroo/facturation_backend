@@ -297,6 +297,7 @@ class BonDeLivraisonPDFGenerator(BasePDFGenerator):
                 ),
                 Spacer(1, 0.7 * cm),
             ]
+        elements.extend(self._document_title_elements())
         elements.append(self._create_delivery_articles_table())
         if self.document.remarque:
             label = self._("Remark")

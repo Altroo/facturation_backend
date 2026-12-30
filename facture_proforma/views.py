@@ -141,6 +141,7 @@ class FactureProFormaPDFGenerator(BasePDFGenerator):
                 )
             ),
             Spacer(1, 0.7 * cm),
+            *self._document_title_elements(),
             self._build_standard_articles_table(
                 show_remise=show_remise, show_unite=show_unite
             ),

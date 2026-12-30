@@ -39,6 +39,10 @@ class BaseDeviFactureDocument(models.Model):
         help_text=_("Mode de paiement préféré pour le document"),
     )
 
+    titre = models.CharField(
+        max_length=255, blank=True, default="", verbose_name=_("Titre")
+    )
+
     remarque = models.TextField(
         verbose_name=_("Remarque"),
         help_text=_("Remarque ou note supplémentaire pour le document"),
